@@ -1,6 +1,6 @@
 {
   "name": "coop2",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "main": "src/main.js",
   "scripts": {
     "dev": "node scripts/run-electron.cjs",
