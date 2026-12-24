@@ -7,12 +7,10 @@
   <meta http-equiv="Content-Language" content="ar">
   <meta name="format-detection" content="telephone=no">
   <title>محطة بنزين سمنود - الجمعية التعاونية للبترول</title>
-  <link rel="stylesheet" href="styles.css?v=20260801-header-user-arrow-black">
+  <link rel="stylesheet" href="styles.css?v=1.0.18">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;500;600;700&display=swap"
     rel="stylesheet">
   <script src="../node_modules/chart.js/dist/chart.umd.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
   <script src="rtl-config.js"></script>
 </head>
 
@@ -151,48 +149,68 @@
     </symbol>
   </svg>
 
-  <section id="login-screen" class="login-screen">
-    <div class="login-panel">
-      <div class="login-brand">
-        <img src="../assets/logo_cpc.png" alt="CO-OP" class="login-brand-logo">
-        <h1>محطة بنزين سمنود</h1>
-        <p class="login-instructions">اختر الحساب للمتابعة. الحسابات المحمية تطلب كلمة المرور.</p>
-      </div>
+  <dialog id="profile-switcher" class="profile-switcher" aria-labelledby="profile-title" aria-describedby="profile-instructions">
+    <div class="profile-panel">
+      <header>
+        <h2 id="profile-title">تبديل الحساب</h2>
+        <p id="profile-instructions">اختر الحساب الذي تريد استخدامه</p>
+      </header>
       <div id="login-users" class="login-users"></div>
-      <div id="login-message" class="login-message"></div>
+      <p id="login-message" role="status" aria-live="polite"></p>
+      <footer>
+        <button type="button" class="btn btn-primary" id="login-retry" hidden>إعادة المحاولة</button>
+        <button type="button" class="btn btn-secondary" id="login-cancel">إلغاء</button>
+      </footer>
     </div>
-  </section>
+  </dialog>
 
-  <section id="app-module-screen" class="app-module-screen" aria-label="اختيار النظام">
-    <div class="app-module-panel">
-      <div class="app-module-heading">
-        <img src="../assets/logo_cpc.png" alt="CO-OP" class="login-brand-logo">
-        <h1>اختر النظام</h1>
-      </div>
-      <div class="app-module-grid">
-        <button type="button" class="app-module-card" onclick="selectAppModule('fuel')">
-          <span class="app-module-icon app-module-icon-svg">
-            <svg aria-hidden="true" focusable="false"><use href="#home-icon-tank-management"></use></svg>
-          </span>
-          <strong>إدارة محطة البنزين</strong>
-          <span>الفواتير، الورديات، المخزن، التقارير</span>
-        </button>
-        <button type="button" class="app-module-card land" onclick="selectAppModule('land')">
-          <span class="app-module-icon">🌾</span>
-          <strong>إدارة الأراضي</strong>
-          <span>الأراضي، المستأجرون، العقود، الأقساط</span>
-        </button>
-      </div>
-      <button type="button" class="btn btn-secondary btn-compact" onclick="logoutAppUser()">تسجيل الخروج</button>
+  <template id="profile-card-template">
+    <div class="profile-card">
+      <button type="button" class="profile-choice">
+        <span class="profile-avatar" aria-hidden="true"></span>
+        <span class="profile-details">
+          <bdi class="profile-name"></bdi>
+          <span class="profile-role"></span>
+        </span>
+        <span class="profile-current" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+          الحساب الحالي
+        </span>
+        <span class="profile-lock" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="10" width="14" height="11" rx="2"/>
+            <path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/>
+          </svg>
+        </span>
+      </button>
     </div>
-  </section>
+  </template>
+
+  <template id="profile-password-template">
+    <form class="profile-password">
+      <label for="login-password-input">كلمة المرور</label>
+      <div class="profile-password-row">
+        <div class="profile-password-field">
+          <input type="password" id="login-password-input" required autocomplete="current-password" aria-describedby="login-message">
+          <button type="button" class="profile-reveal" aria-label="إظهار كلمة المرور" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+              <circle cx="12" cy="12" r="3"/>
+              <path class="profile-eye-slash" d="M3 3l18 18"/>
+            </svg>
+          </button>
+        </div>
+        <button type="submit" class="btn btn-primary">تسجيل الدخول</button>
+      </div>
+    </form>
+  </template>
 
   <div class="app-container">
     <!-- Header with Breadcrumb -->
     <header class="header">
       <div class="header-top">
-        <div class="nav-user-status header-user-status" id="nav-user-status" style="display: none;">
-          <div class="nav-user-avatar" id="nav-user-avatar"></div>
+        <div class="nav-user-status header-user-status" id="nav-user-status" hidden>
+          <button type="button" class="nav-user-avatar" id="nav-user-avatar" onclick="toggleNavUserMenu(event)" aria-label="قائمة المستخدم" aria-controls="nav-user-menu" aria-expanded="false"></button>
           <div class="nav-connection-status">
             <div id="connection-indicator" class="connection-indicator connection-online" title="حالة الاتصال">
               <svg class="status-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -224,12 +242,19 @@
               </button>
             </div>
           </div>
-          <button type="button" class="nav-user-menu-btn" onclick="toggleNavUserMenu(event)" title="قائمة المستخدم" aria-label="قائمة المستخدم" aria-expanded="false">
+          <button type="button" class="nav-user-menu-btn" onclick="toggleNavUserMenu(event)" title="قائمة المستخدم" aria-label="قائمة المستخدم" aria-controls="nav-user-menu" aria-expanded="false">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M4.2 6.1a.75.75 0 0 1 1.06 0L8 8.84l2.74-2.74a.75.75 0 1 1 1.06 1.06l-3.27 3.27a.75.75 0 0 1-1.06 0L4.2 7.16a.75.75 0 0 1 0-1.06z"/>
             </svg>
           </button>
           <div class="nav-user-menu" id="nav-user-menu">
+            <button type="button" class="nav-user-menu-item" onclick="openProfileSwitcher()" aria-haspopup="dialog" aria-controls="profile-switcher">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M2 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 5 2.7M16 7h6l-2.5-2.5M22 11h-6l2.5 2.5"/>
+              </svg>
+              <span>تبديل الحساب</span>
+            </button>
             <button type="button" class="nav-user-menu-item" onclick="openSettingsFromUserMenu()">
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">
                 <path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c.996 .608 2.296 .07 2.572 -1.065z"/>
@@ -450,188 +475,6 @@
           <div class="home-context-menu" id="home-context-menu" style="display:none;">
             <button type="button" id="home-context-edit-btn">تعديل الصفحة الرئيسية</button>
           </div>
-        </div>
-      </div>
-
-      <div id="land-dashboard-screen" class="screen">
-        <div class="land-page">
-          <div class="land-toolbar">
-            <div>
-              <h2>إدارة الأراضي</h2>
-              <p class="summary-subtitle">متابعة الأراضي، المستأجرين، العقود والمدفوعات</p>
-            </div>
-            <div class="land-toolbar-actions">
-              <select id="land-season-key" class="form-input" onchange="handleLandSeasonChange()"></select>
-              <button type="button" class="btn btn-primary btn-compact" onclick="loadLandDashboard()">تحديث</button>
-            </div>
-          </div>
-          <div id="land-dashboard-metrics" class="land-metric-grid"></div>
-          <div class="land-two-column">
-            <section class="land-panel">
-              <div class="land-panel-header">
-                <h3>الأراضي</h3>
-                <button type="button" class="btn btn-primary btn-compact" onclick="showScreen('land-plots')">إدارة الأراضي</button>
-              </div>
-              <div id="land-dashboard-plots" class="land-table-shell"></div>
-            </section>
-            <section class="land-panel">
-              <div class="land-panel-header">
-                <h3>العقود النشطة لهذا العام</h3>
-                <button type="button" class="btn btn-secondary btn-compact" onclick="showScreen('land-assignments')">كل العقود</button>
-              </div>
-              <div id="land-dashboard-assignments" class="land-table-shell"></div>
-            </section>
-          </div>
-        </div>
-      </div>
-
-      <div id="land-plots-screen" class="screen">
-        <div class="land-page">
-          <div class="land-toolbar">
-            <div>
-              <h2>الأراضي</h2>
-              <p class="summary-subtitle">إضافة وتعديل الأراضي وأسعار الإيجار لكل موسم</p>
-            </div>
-            <button type="button" class="btn btn-primary btn-compact" onclick="openLandPlotForm()">أرض جديدة</button>
-          </div>
-          <form id="land-plot-form" class="land-form is-hidden">
-            <input type="hidden" id="land-plot-id">
-            <div class="land-form-grid">
-              <label>اسم الأرض<input type="text" id="land-plot-name" class="form-input"></label>
-              <label>الموسم<select id="land-plot-season" class="form-input"></select></label>
-              <label>فدان<input type="number" id="land-plot-feddan" class="form-input" min="0" step="1"></label>
-              <label>قيراط<input type="number" id="land-plot-qirat" class="form-input" min="0" max="23" step="1"></label>
-              <label>سهم<input type="number" id="land-plot-sahm" class="form-input" min="0" max="23" step="1"></label>
-              <label>طريقة الإيجار
-                <select id="land-plot-rent-mode" class="form-input">
-                  <option value="per_feddan">سعر الفدان</option>
-                  <option value="total">إجمالي إيجار الأرض</option>
-                </select>
-              </label>
-              <label>قيمة الإيجار<input type="text" id="land-plot-rent-value" class="form-input" inputmode="decimal"></label>
-            </div>
-            <label>ملاحظات<textarea id="land-plot-notes" class="form-input" rows="2"></textarea></label>
-            <div class="land-form-actions">
-              <button type="button" class="btn btn-primary" onclick="saveLandPlot()">حفظ الأرض</button>
-              <button type="button" class="btn btn-secondary" onclick="closeLandPlotForm()">إلغاء</button>
-            </div>
-          </form>
-          <div id="land-plots-list" class="land-table-shell"></div>
-        </div>
-      </div>
-
-      <div id="land-tenants-screen" class="screen">
-        <div class="land-page">
-          <div class="land-toolbar">
-            <div>
-              <h2>المستأجرون</h2>
-              <p class="summary-subtitle">بيانات المستأجرين وأرقام التواصل</p>
-            </div>
-            <button type="button" class="btn btn-primary btn-compact" onclick="openLandTenantForm()">مستأجر جديد</button>
-          </div>
-          <form id="land-tenant-form" class="land-form is-hidden">
-            <input type="hidden" id="land-tenant-id">
-            <div class="land-form-grid">
-              <label>الاسم<input type="text" id="land-tenant-name" class="form-input"></label>
-              <label>الهاتف<input type="text" id="land-tenant-phone" class="form-input"></label>
-              <label>العنوان أو القرية<input type="text" id="land-tenant-address" class="form-input"></label>
-              <label>رقم مستند<input type="text" id="land-tenant-document" class="form-input"></label>
-            </div>
-            <label>ملاحظات<textarea id="land-tenant-notes" class="form-input" rows="2"></textarea></label>
-            <div class="land-form-actions">
-              <button type="button" class="btn btn-primary" onclick="saveLandTenant()">حفظ المستأجر</button>
-              <button type="button" class="btn btn-secondary" onclick="closeLandTenantForm()">إلغاء</button>
-            </div>
-          </form>
-          <div id="land-tenants-list" class="land-table-shell"></div>
-        </div>
-      </div>
-
-      <div id="land-assignments-screen" class="screen">
-        <div class="land-page">
-          <div class="land-toolbar">
-            <div>
-              <h2>العقود والأقساط</h2>
-              <p class="summary-subtitle">توزيع المساحات وحساب الإيجار والمدفوعات</p>
-            </div>
-            <button type="button" class="btn btn-primary btn-compact" onclick="openLandAssignmentForm()">عقد جديد</button>
-          </div>
-          <form id="land-assignment-form" class="land-form is-hidden">
-            <input type="hidden" id="land-assignment-id">
-            <div class="land-form-grid">
-              <label>الأرض<select id="land-assignment-plot" class="form-input"></select></label>
-              <label>المستأجر<select id="land-assignment-tenant" class="form-input"></select></label>
-              <label>الموسم<select id="land-assignment-season" class="form-input"></select></label>
-              <label>فدان<input type="number" id="land-assignment-feddan" class="form-input" min="0" step="1"></label>
-              <label>قيراط<input type="number" id="land-assignment-qirat" class="form-input" min="0" max="23" step="1"></label>
-              <label>سهم<input type="number" id="land-assignment-sahm" class="form-input" min="0" max="23" step="1"></label>
-              <label>نوع زيادة الإيجار
-                <select id="land-assignment-rent-adjustment-mode" class="form-input">
-                  <option value="none">بدون زيادة</option>
-                  <option value="fixed_total">إضافة مبلغ ثابت للإجمالي</option>
-                  <option value="unit_price">إضافة على سعر الفدان</option>
-                </select>
-              </label>
-              <label>قيمة الزيادة<input type="text" id="land-assignment-rent-adjustment-value" class="form-input" inputmode="decimal" placeholder="0"></label>
-              <label>ملاحظة الزيادة<input type="text" id="land-assignment-manual-note" class="form-input"></label>
-              <label>تاريخ القسط الأول<input type="date" id="land-assignment-first-due" class="form-input"></label>
-              <label>تاريخ القسط الثاني<input type="date" id="land-assignment-second-due" class="form-input"></label>
-            </div>
-            <div id="land-assignment-rent-preview" class="land-rent-preview">إجمالي الإيجار: -</div>
-            <label>ملاحظات<textarea id="land-assignment-notes" class="form-input" rows="2"></textarea></label>
-            <div class="land-form-actions">
-              <button type="button" class="btn btn-primary" onclick="saveLandAssignment()">حفظ العقد</button>
-              <button type="button" class="btn btn-secondary" onclick="closeLandAssignmentForm()">إلغاء</button>
-            </div>
-          </form>
-          <form id="land-payment-form" class="land-form is-hidden">
-            <input type="hidden" id="land-payment-assignment-id">
-            <div class="land-form-grid">
-              <label>القسط
-                <select id="land-payment-installment" class="form-input">
-                  <option value="1">القسط الأول</option>
-                  <option value="2">القسط الثاني</option>
-                </select>
-              </label>
-              <label>المبلغ<input type="text" id="land-payment-amount" class="form-input" inputmode="decimal"></label>
-              <label>تاريخ الدفع<input type="date" id="land-payment-date" class="form-input"></label>
-              <label>طريقة الدفع<input type="text" id="land-payment-method" class="form-input"></label>
-              <label>مرجع أو إيصال<input type="text" id="land-payment-reference" class="form-input"></label>
-            </div>
-            <label>ملاحظات<textarea id="land-payment-notes" class="form-input" rows="2"></textarea></label>
-            <div class="land-form-actions">
-              <button type="button" class="btn btn-primary" onclick="saveLandPayment()">حفظ الدفعة</button>
-              <button type="button" class="btn btn-secondary" onclick="closeLandPaymentForm()">إلغاء</button>
-            </div>
-          </form>
-          <div id="land-assignments-list" class="land-table-shell"></div>
-        </div>
-      </div>
-
-      <div id="land-reports-screen" class="screen">
-        <div class="land-page">
-          <div class="land-toolbar">
-            <div>
-              <h2>تقارير الأراضي</h2>
-              <p class="summary-subtitle">المدفوعات الناقصة والمتأخرة وملخص الأقساط</p>
-            </div>
-            <div class="land-toolbar-actions">
-              <select id="land-report-kind" class="form-input">
-                <option value="complete">تقرير كامل</option>
-                <option value="missing-payments">مدفوعات ناقصة</option>
-                <option value="overdue">مدفوعات متأخرة</option>
-                <option value="first-installment">ملخص القسط الأول</option>
-                <option value="second-installment">ملخص القسط الثاني</option>
-              </select>
-              <button type="button" class="btn btn-primary btn-compact" onclick="loadLandReports()">عرض</button>
-            </div>
-          </div>
-          <div class="land-form-actions">
-            <button type="button" class="btn btn-secondary btn-compact" onclick="exportLandReport('csv')">CSV</button>
-            <button type="button" class="btn btn-secondary btn-compact" onclick="exportLandReport('xlsx')">Excel</button>
-            <button type="button" class="btn btn-secondary btn-compact" onclick="exportLandReport('pdf')">PDF</button>
-          </div>
-          <div id="land-reports-list" class="land-table-shell"></div>
         </div>
       </div>
 
@@ -1054,6 +897,7 @@
                 <button type="button" class="customer-week-nav-btn accounting-month-btn" id="accounting-next-month" title="الشهر التالي" aria-label="الشهر التالي">›</button>
               </div>
               <button type="button" class="btn btn-primary" id="accounting-save-btn">حفظ</button>
+              <button type="button" class="btn btn-secondary" data-document-import="monthly_accounting">استيراد ملف ChatGPT</button>
               <button type="button" class="btn btn-secondary" id="accounting-discard-edit-btn" style="display:none;">تجاهل التعديلات</button>
               <button type="button" class="btn btn-primary" id="accounting-page-save-btn" style="display:none;">حفظ الصفحة</button>
               <button type="button" class="btn btn-secondary" id="accounting-page-discard-btn" style="display:none;">تجاهل التعديلات</button>
@@ -1073,6 +917,7 @@
 
           <div id="accounting-loading" class="accounting-loading" style="display:none;">جاري التحميل...</div>
 
+          <div id="accounting-document-import-review" class="document-import-review" hidden></div>
           <div class="accounting-ledger-grid" id="accounting-ledger-grid">
             <section class="accounting-ledger-section">
               <div class="accounting-section-header">
@@ -1807,6 +1652,10 @@
 
         <!-- Oil Invoice Form -->
         <div id="oil-invoice-form" class="invoice-form">
+          <div class="document-import-toolbar">
+            <button type="button" class="btn btn-secondary" data-document-import="oil_invoice">استيراد ملف ChatGPT</button>
+          </div>
+          <div id="oil-document-import-review" class="document-import-review" hidden></div>
           <div class="form-row">
             <div class="form-group">
               <label for="oil-invoice-date">التاريخ:</label>
@@ -1858,7 +1707,7 @@
           </div>
 
           <div class="form-actions">
-            <button type="button" class="btn btn-primary" onclick="saveOilInvoice()">حفظ فاتورة الزيوت</button>
+            <button type="button" class="btn btn-primary" id="oil-invoice-save-btn" onclick="saveOilInvoice()">حفظ فاتورة الزيوت</button>
             <button type="button" class="btn btn-secondary" onclick="resetOilInvoiceForm()">إعادة تعيين</button>
           </div>
         </div>
@@ -1991,6 +1840,14 @@
                 <h3>إدارة المستخدمين</h3>
                 <button class="btn btn-primary" type="button" onclick="openAppUserModal()">إضافة مستخدم</button>
               </div>
+              <div class="startup-profile">
+                <div>
+                  <label for="startup-username">الحساب الافتراضي عند تشغيل البرنامج</label>
+                  <p id="startup-profile-help">على هذا الجهاز فقط. اختر حساب موظف نشطًا بدون كلمة مرور.</p>
+                </div>
+                <select id="startup-username" class="form-input" aria-describedby="startup-profile-help" disabled></select>
+              </div>
+              <p id="app-users-status" role="status" aria-live="polite"></p>
               <div class="prices-table-wrapper">
                 <table class="base-table prices-table-full app-users-table">
                   <thead>
@@ -3038,8 +2895,8 @@
               <div class="form-group">
                 <label for="app-user-role">الصلاحية:</label>
                 <select id="app-user-role" class="form-input">
-                  <option value="operator">CO-OP</option>
-                  <option value="admin">مدير</option>
+                  <option value="operator">موظف</option>
+                  <option value="admin">مدير النظام</option>
                 </select>
               </div>
               <div class="form-group">
@@ -3064,8 +2921,21 @@
   <!-- Toast Notification Container -->
   <div id="toast-container"></div>
 
-  <script src="readonly-ui.js?v=20260727-readonly-shared"></script>
-  <script src="renderer.js?v=20260727-readonly-shared"></script>
+  <dialog id="document-import-dialog" class="document-import-dialog" dir="rtl" aria-labelledby="document-import-title">
+    <div class="document-import-header">
+      <h2 id="document-import-title">استيراد ملف ChatGPT</h2>
+      <button type="button" class="btn btn-secondary" id="document-import-close">إغلاق</button>
+    </div>
+    <div class="document-import-picker">
+      <button type="button" class="btn btn-primary" id="document-import-choose">اختيار ملف JSON</button>
+      <input type="file" id="document-import-file" accept=".json,application/json" hidden>
+      <bdi id="document-import-name"></bdi>
+    </div>
+    <p id="document-import-error" class="document-import-errors" role="alert"></p>
+    <div id="document-import-list" class="document-import-list"></div>
+  </dialog>
+  <script src="readonly-ui.js?v=1.0.18"></script>
+  <script src="renderer.js?v=1.0.18"></script>
 </body>
 
 </html>

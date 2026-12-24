@@ -158,7 +158,7 @@ coop2/
 - **SQLite3** - Database locale
 - **PostgreSQL** - Database remoto (opzionale)
 - **Chart.js** - Grafici e visualizzazioni
-- **jsPDF** - Generazione PDF
+- **Electron printToPDF** - Generazione dei report PDF
 
 ## Licenza
 

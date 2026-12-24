@@ -1,6 +1,7 @@
 /**
  * Sync Manager - Handles synchronization between SQLite and PostgreSQL
  */
+const { IMPORT_OIL_INVOICE, writeImportedOilInvoicePostgres } = require('./accounting/imported-oil-invoice-storage');
 
 class SyncManager {
   constructor(dbManager) {
@@ -116,6 +117,9 @@ class SyncManager {
     const data = JSON.parse(op.data);
 
     switch (op.operation) {
+      case IMPORT_OIL_INVOICE:
+        await writeImportedOilInvoicePostgres(this.dbManager.pgPool, data, { allowReplay: true });
+        break;
       case 'REPLACE_FUEL_INVOICE':
         await this.syncReplaceFuelInvoice(data);
         break;

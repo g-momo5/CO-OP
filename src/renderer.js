@@ -1,6 +1,7 @@
 const { ipcRenderer } = require('electron');
+const { APP_USER_ROLES, isStartupOperator } = require('./app-user-session');
+const { bindProfileSwitcher, userRoleLabel } = require('./profile-switcher');
 const readonlyUi = (typeof window !== 'undefined' && window.CoopReadonlyUI) ? window.CoopReadonlyUI : null;
-const landTexts = require('./land-texts');
 const {
   HOME_LAYOUT_COLUMNS,
   HOME_LAYOUT_MAX_ROW_SPAN,
@@ -17,6 +18,18 @@ const {
   parseLocalizedNumber,
   sanitizeLocalizedDecimalText
 } = require('./localized-number');
+const {
+  DOCUMENT_TYPES,
+  buildImportedAccountingSide,
+  checkMonthlyImportTotals,
+  checkOilImportAmounts,
+  findOilImportProduct,
+  invoiceAlreadyExists,
+  isImportDate,
+  isValidImportedOilQuantity,
+  prepareMonthlyWithdrawals
+} = require('./accounting/document-import');
+const { bindDocumentImportPicker, renderDocumentImportReview } = require('./document-import-ui');
 
 let XLSX = null;
 try {
@@ -30,14 +43,11 @@ let charts = {};
 let currentScreen = 'home';
 window.__currentScreen = currentScreen;
 let currentParentScreen = null;
-let currentAppModule = '';
-let commonAppBootstrapped = false;
 let localizedNumericInputHandlingInitialized = false;
 let currentAppUser = null;
 let appBootstrapped = false;
 let rendererBootstrapNotified = false;
-let loginUsersCache = [];
-let selectedLoginUsername = '';
+let showProfileSwitcher;
 let appUserModalState = {
   mode: 'create',
   originalUsername: '',
@@ -45,6 +55,11 @@ let appUserModalState = {
   avatarValue: ''
 };
 let oilItemCounter = 0;
+let documentImportPicker;
+let oilImportReview = null;
+let monthlyImportReview = null;
+let oilInvoiceSaving = false;
+let accountingDocumentSaving = false;
 let navigationHistory = [];
 let isOnline = navigator.onLine !== false;
 let offlineRestricted = {
@@ -102,14 +117,6 @@ const ANNUAL_INVENTORY_FIELDS = [
 let annualInventoryRecords = {};
 let annualInventoryInitialized = false;
 let annualCustomItemCounter = 0;
-
-let landState = {
-  seasons: [],
-  plots: [],
-  tenants: [],
-  assignments: [],
-  selectedSeasonKey: String(new Date().getFullYear())
-};
 
 function screenRequiresOnline(screenName) {
   return !isOnline && offlineRestricted.screens.includes(screenName);
@@ -287,7 +294,7 @@ function showToast(message, type = 'info', duration = 3000) {
 }
 
 function isCurrentUserAdmin() {
-  return currentAppUser?.role === 'admin';
+  return currentAppUser?.role === APP_USER_ROLES.ADMIN;
 }
 
 function getUserInitial(user = {}) {
@@ -313,192 +320,53 @@ function getUserAvatarHtml(user = {}, className = 'user-avatar') {
     return '';
   }
 
-  return `<div class="${className} avatar-initial">${initial}</div>`;
+  return `<span class="${className} avatar-initial">${initial}</span>`;
 }
 
-function setLoginMessage(message = '', type = '') {
-  const element = document.getElementById('login-message');
-  if (!element) return;
-  element.textContent = message;
-  element.className = `login-message${type ? ` ${type}` : ''}`;
-}
-
-async function initializeLoginScreen() {
-  document.body.classList.add('auth-locked');
-  document.body.classList.remove('auth-ready');
-  await loadLoginUsers();
-  notifyRendererBootstrapComplete();
-}
-
-async function loadLoginUsers() {
-  const container = document.getElementById('login-users');
-  if (container) {
-    container.innerHTML = '<div class="login-loading">جار تحميل المستخدمين...</div>';
-  }
-
-  try {
-    loginUsersCache = await ipcRenderer.invoke('get-login-users');
-    renderLoginUsers();
-    setLoginMessage('');
-  } catch (error) {
-    console.error('Unable to load login users:', error);
-    if (container) {
-      container.innerHTML = '<div class="login-loading error">تعذر تحميل المستخدمين</div>';
-    }
-    setLoginMessage(error.message || 'تعذر تحميل المستخدمين', 'error');
-  }
-}
-
-function renderLoginUsers() {
-  const container = document.getElementById('login-users');
-  if (!container) return;
-
-  if (!Array.isArray(loginUsersCache) || loginUsersCache.length === 0) {
-    container.innerHTML = '<div class="login-loading error">لا توجد حسابات مستخدمين</div>';
-    return;
-  }
-
-  container.innerHTML = loginUsersCache.map((user) => {
-    const isSelected = selectedLoginUsername === user.username;
-    const passwordBox = user.has_password && isSelected ? `
-      <div class="login-password-row">
-        <input
-          type="password"
-          class="login-password-input"
-          id="login-password-input"
-          placeholder="كلمة المرور"
-          autocomplete="current-password"
-        >
-        <button type="button" class="login-submit-btn" data-login-submit="${escapeHtml(user.username)}" aria-label="دخول">←</button>
-      </div>
-    ` : '';
-
-    return `
-      <div class="login-user-card${isSelected ? ' selected' : ''}" data-login-username="${escapeHtml(user.username)}">
-        <button type="button" class="login-avatar-button" aria-label="${escapeHtml(user.display_name)}">
-          ${getUserAvatarHtml(user, 'login-user-avatar')}
-        </button>
-        <div class="login-user-name">${escapeHtml(user.display_name || user.username)}</div>
-        ${passwordBox}
-      </div>
-    `;
-  }).join('');
-
-  container.querySelectorAll('[data-login-username]').forEach((card) => {
-    card.addEventListener('click', () => selectLoginUser(card.dataset.loginUsername || ''));
+async function initializeAppSession() {
+  showProfileSwitcher = bindProfileSwitcher({
+    loadUsers: () => ipcRenderer.invoke('get-login-users'),
+    signIn: (username, password) => ipcRenderer.invoke('login-app-user', { username, password }),
+    onSignedIn: activateAppUser,
+    avatarHtml: getUserAvatarHtml
   });
 
-  container.querySelectorAll('[data-login-submit]').forEach((button) => {
-    button.addEventListener('click', (event) => {
-      event.stopPropagation();
-      submitLoginPassword(button.dataset.loginSubmit || '');
-    });
-  });
-
-  if (selectedLoginUsername) {
-    setTimeout(() => {
-      const input = document.getElementById('login-password-input');
-      if (input) {
-        input.addEventListener('click', (event) => event.stopPropagation());
-        input.addEventListener('keydown', (event) => handleLoginPasswordKeydown(event, selectedLoginUsername));
-        input.focus();
-      }
-    }, 0);
-  }
-}
-
-function selectLoginUser(username) {
-  const user = loginUsersCache.find((item) => item.username === username);
-  if (!user) return;
-
-  setLoginMessage('');
-  if (!user.has_password) {
-    attemptAppLogin(username, '');
-    return;
-  }
-
-  selectedLoginUsername = username;
-  renderLoginUsers();
-}
-
-function handleLoginPasswordKeydown(event, username) {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    submitLoginPassword(username);
-  }
-}
-
-function submitLoginPassword(username) {
-  const input = document.getElementById('login-password-input');
-  attemptAppLogin(username, input ? input.value : '');
-}
-
-async function attemptAppLogin(username, password) {
+  let user;
   try {
-    setLoginMessage('');
-    const result = await ipcRenderer.invoke('login-app-user', { username, password });
-    currentAppUser = result.user;
-    selectedLoginUsername = '';
-    if (isCurrentUserAdmin()) {
-      showAppModuleSelector();
-      return;
-    }
-    await selectAppModule('fuel');
+    user = await ipcRenderer.invoke('login-default-app-user');
   } catch (error) {
-    console.error('Login failed:', error);
-    setLoginMessage(error.message || 'فشل تسجيل الدخول', 'error');
+    console.warn('Unable to start the default session:', error.message);
   }
-}
 
-function showAppModuleSelector() {
-  document.body.classList.remove('auth-locked', 'module-fuel', 'module-land');
-  document.body.classList.add('auth-ready', 'module-selecting');
-  setAppHeaderTitle('selector');
-  renderNavCurrentUser();
-}
-
-async function selectAppModule(moduleName) {
-  currentAppModule = moduleName === 'land' ? 'land' : 'fuel';
-  document.body.classList.remove('module-fuel', 'module-land');
-  document.body.classList.add(currentAppModule === 'land' ? 'module-land' : 'module-fuel');
-  setAppHeaderTitle(currentAppModule);
-  applyCurrentUserSession();
-  if (currentAppModule === 'land') {
-    await bootstrapCommonApp();
-    showScreenWithoutHistory('land-dashboard');
-    updatePageNavigation('land-dashboard');
-    await initializeLandModule();
-    document.body.classList.remove('module-selecting');
+  if (user) {
+    await activateAppUser(user);
   } else {
-    document.body.classList.remove('module-selecting');
-    await bootstrapApp();
-    if (currentScreen === 'home') {
-      showScreenWithoutHistory('home');
-      updatePageNavigation('home');
-      stabilizeHomeLayoutAfterLogin();
-    }
+    await showProfileSwitcher(null);
+    notifyRendererBootstrapComplete();
   }
 }
 
-function setAppHeaderTitle(moduleName = currentAppModule) {
-  const isLandModule = moduleName === 'land';
-  const title = isLandModule ? 'إدارة الأراضي الزراعية' : 'محطة بنزين سمنود - الجمعية التعاونية للبترول';
-  const subtitle = isLandModule ? 'نظام إدارة الأراضي والعقود' : 'نظام المحاسبة وإدارة المبيعات';
-  const appTitle = document.querySelector('.app-title');
-  const appSubtitle = document.querySelector('.app-subtitle');
-  if (appTitle) appTitle.textContent = title;
-  if (appSubtitle) appSubtitle.textContent = subtitle;
-  document.title = title;
+function openProfileSwitcher() {
+  closeNavUserMenu();
+  return showProfileSwitcher(currentAppUser);
 }
 
-function applyCurrentUserSession() {
+async function activateAppUser(user) {
+  const switching = Boolean(currentAppUser);
+  currentAppUser = user;
   document.body.classList.remove('auth-locked');
-  document.body.classList.add('auth-ready');
   renderNavCurrentUser();
   applyPermissionLocks();
-  if (currentAppModule !== 'land') {
-    stabilizeHomeLayoutAfterLogin();
+
+  // Existing forms and pending edits stay mounted when changing accounts.
+  if (switching) {
+    if (currentScreen === 'home') scheduleHomeChartHeightSync();
+    document.getElementById('nav-user-avatar').focus({ preventScroll: true });
+    return;
   }
+  await bootstrapApp();
+  showScreenWithoutHistory('home');
+  stabilizeHomeLayoutAfterLogin();
 }
 
 function renderNavCurrentUser() {
@@ -508,30 +376,33 @@ function renderNavCurrentUser() {
 
   if (!currentAppUser) {
     closeNavUserMenu();
-    container.style.display = 'none';
-    avatar.innerHTML = '';
+    container.hidden = true;
+    avatar.replaceChildren();
+    avatar.removeAttribute('title');
+    avatar.setAttribute('aria-label', 'قائمة المستخدم');
     return;
   }
 
   avatar.innerHTML = getUserAvatarHtml(currentAppUser, 'nav-user-avatar-img');
-  container.style.display = 'inline-flex';
+  avatar.title = [currentAppUser.display_name, userRoleLabel(currentAppUser.role)].join(' · ');
+  avatar.setAttribute('aria-label', 'قائمة المستخدم · ' + avatar.title);
+  container.hidden = false;
 }
 
 function setNavUserMenuOpen(isOpen) {
   const container = document.getElementById('nav-user-status');
-  const button = container?.querySelector('.nav-user-menu-btn');
   if (!container) return;
 
   container.classList.toggle('user-menu-open', isOpen);
-  if (button) {
-    button.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-  }
+  container.querySelectorAll('[aria-controls="nav-user-menu"]').forEach(button => {
+    button.setAttribute('aria-expanded', String(isOpen));
+  });
 }
 
 function toggleNavUserMenu(event) {
   event?.stopPropagation();
   const container = document.getElementById('nav-user-status');
-  if (!container || container.style.display === 'none') return;
+  if (!container || container.hidden) return;
 
   setNavUserMenuOpen(!container.classList.contains('user-menu-open'));
 }
@@ -556,21 +427,23 @@ function openSettingsFromUserMenu() {
 async function logoutAppUser() {
   closeNavUserMenu();
   try {
+    if (currentScreen === 'shift-entry') await flushShiftDraftAutoSave();
+    if (currentScreen === 'accounting') await flushAccountingDraftAutoSave();
+    const unsaved = (currentScreen === 'shift-entry' && currentShiftData.hasUnsavedChanges)
+      || (currentScreen === 'accounting' && (accountingState.dirty || monthlyImportReview))
+      || (currentScreen === 'invoice' && oilImportReview);
+    if (unsaved && !confirm('لديك تغييرات غير محفوظة. هل تريد تسجيل الخروج؟')) return;
     await ipcRenderer.invoke('logout-app-user');
   } catch (error) {
-    console.warn('Logout failed:', error.message);
+    showMessage('تعذر تسجيل الخروج، حاول مرة أخرى', 'error');
+    return;
   }
 
   currentAppUser = null;
-  currentAppModule = '';
-  selectedLoginUsername = '';
-  renderNavCurrentUser();
-  setAppHeaderTitle('fuel');
   document.body.classList.add('auth-locked');
-  document.body.classList.remove('auth-ready', 'module-selecting', 'module-fuel', 'module-land');
-  showScreenWithoutHistory('home');
-  updatePageNavigation('home');
-  await loadLoginUsers();
+  renderNavCurrentUser();
+  applyPermissionLocks();
+  await showProfileSwitcher(null);
 }
 
 function settingsSectionRequiresPermission(sectionName) {
@@ -578,13 +451,21 @@ function settingsSectionRequiresPermission(sectionName) {
 }
 
 function applyPermissionLocks() {
-  document.querySelectorAll('.settings-menu-item.admin-only, .settings-section.admin-only, .home-grid-item.admin-only').forEach((element) => {
-    element.style.display = isCurrentUserAdmin() ? '' : 'none';
-  });
+  document.body.classList.toggle('is-admin', isCurrentUserAdmin());
+  if (isCurrentUserAdmin()) return;
 
-  const activeSection = document.querySelector('.settings-section.active');
-  if (activeSection?.id === 'settings-section-app-users' && !isCurrentUserAdmin()) {
-    showSettingsSectionWithoutHistory('manage-products');
+  closeAppUserModal();
+  document.getElementById('app-users-table-body').replaceChildren();
+  const select = document.getElementById('startup-username');
+  select.replaceChildren();
+  select.disabled = true;
+  setAppUsersStatus('');
+  if (document.getElementById('settings-section-app-users').classList.contains('active')) {
+    if (currentScreen === 'settings' && currentAppUser) {
+      showSettingsSectionWithoutHistory('manage-products');
+    } else {
+      activateSettingsSection('manage-products');
+    }
   }
 }
 
@@ -593,6 +474,41 @@ function setAppUsersStatus(message, type = '') {
   if (!status) return;
   status.textContent = message;
   status.className = `excel-import-status${type ? ` ${type}` : ''}`;
+}
+
+function renderStartupOperators(users, startupUsername) {
+  const select = document.getElementById('startup-username');
+  const operators = users.filter(isStartupOperator);
+  select.replaceChildren();
+  select.disabled = !operators.length;
+  if (!operators.length) {
+    select.add(new Option('لا يوجد موظف بدون كلمة مرور', ''));
+    return;
+  }
+  for (const user of operators) {
+    const label = user.display_name === user.username
+      ? user.username
+      : user.display_name + ' (' + user.username + ')';
+    const isDefault = user.username === startupUsername;
+    select.add(new Option(label, user.username, isDefault, isDefault));
+  }
+}
+
+async function saveStartupOperator(event) {
+  const select = event.target;
+  select.disabled = true;
+  try {
+    await ipcRenderer.invoke('save-default-app-user', select.value);
+    if (!isCurrentUserAdmin()) return;
+    for (const option of select.options) option.defaultSelected = option.selected;
+    setAppUsersStatus('تم حفظ الحساب الافتراضي. سيُستخدم عند تشغيل البرنامج مرة أخرى.', 'success');
+  } catch (error) {
+    if (!isCurrentUserAdmin()) return;
+    select.value = Array.from(select.options).find(option => option.defaultSelected)?.value || '';
+    setAppUsersStatus('تعذر حفظ الحساب الافتراضي. تأكد من أن الحساب نشط وبدون كلمة مرور.', 'error');
+  } finally {
+    select.disabled = !isCurrentUserAdmin() || !select.value;
+  }
 }
 
 async function loadAppUsersSettings() {
@@ -605,13 +521,15 @@ async function loadAppUsersSettings() {
     return;
   }
 
-  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;">جار التحميل...</td></tr>';
+  document.getElementById('startup-username').disabled = true;
+  tbody.replaceChildren();
   setAppUsersStatus('جار تحميل المستخدمين...');
 
   try {
-    const users = await ipcRenderer.invoke('get-app-users-admin');
+    const { users, startupUsername } = await ipcRenderer.invoke('get-app-users-admin');
+    if (!isCurrentUserAdmin()) return;
+    renderStartupOperators(users, startupUsername);
     if (!users.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;">لا توجد حسابات</td></tr>';
       setAppUsersStatus('لا توجد حسابات مستخدمين', 'warning');
       return;
     }
@@ -625,7 +543,7 @@ async function loadAppUsersSettings() {
         <td>${getUserAvatarHtml(user, 'app-user-table-avatar')}</td>
         <td>${escapeHtml(user.username)}</td>
         <td>${escapeHtml(user.display_name)}</td>
-        <td>${user.role === 'admin' ? 'مدير' : 'CO-OP'}</td>
+        <td>${userRoleLabel(user.role)}</td>
         <td>${user.has_password ? 'نعم' : 'لا'}</td>
         <td>${user.is_active ? 'نشط' : 'محذوف'}</td>
         <td style="text-align: center;">
@@ -644,9 +562,9 @@ async function loadAppUsersSettings() {
 
     setAppUsersStatus('');
   } catch (error) {
+    if (!isCurrentUserAdmin()) return;
     console.error('Error loading app users:', error);
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:#c4291d;">حدث خطأ أثناء تحميل المستخدمين</td></tr>';
-    setAppUsersStatus(error.message || 'حدث خطأ أثناء تحميل المستخدمين', 'error');
+    setAppUsersStatus('حدث خطأ أثناء تحميل المستخدمين', 'error');
   }
 }
 
@@ -693,6 +611,7 @@ function openAppUserModal(user = null) {
 function closeAppUserModal() {
   const modal = document.getElementById('app-user-modal');
   if (modal) modal.classList.remove('show');
+  document.getElementById('app-user-password').value = '';
 }
 
 function updateAppUserAvatarPreview() {
@@ -772,14 +691,9 @@ async function saveAppUserFromModal() {
     });
     closeAppUserModal();
     showMessage('تم حفظ المستخدم', 'success');
-    await loadAppUsersSettings();
-    await loadLoginUsers();
     const current = await ipcRenderer.invoke('get-current-app-user');
-    if (current) {
-      currentAppUser = current;
-      renderNavCurrentUser();
-      applyPermissionLocks();
-    }
+    if (current) await activateAppUser(current);
+    if (isCurrentUserAdmin()) await loadAppUsersSettings();
   } catch (error) {
     console.error('Error saving app user:', error);
     showMessage(error.message || 'حدث خطأ أثناء حفظ المستخدم', 'error');
@@ -795,7 +709,6 @@ async function deleteAppUser(user) {
     await ipcRenderer.invoke('delete-app-user-admin', { username: user.username });
     showMessage('تم حذف المستخدم', 'success');
     await loadAppUsersSettings();
-    await loadLoginUsers();
   } catch (error) {
     console.error('Error deleting app user:', error);
     showMessage(error.message || 'حدث خطأ أثناء حذف المستخدم', 'error');
@@ -817,15 +730,15 @@ async function bootstrapApp() {
   appBootstrapped = true;
 
   try {
-    await bootstrapCommonApp();
+    // RTL configuration runs before the first login.
+    initializeLocalizedNumericInputHandling();
+    initializeApp();
+    setupEventListeners();
+    initializeConnectionMonitoring();
+    await updateConnectionStatus();
     setupDepotEventListeners();
     initSalesSummaryFilters();
     initSafeBookFilters();
-
-    await Promise.allSettled([
-      loadHomeChart(),
-      loadTodayStats()
-    ]);
   } catch (error) {
     console.error('Renderer bootstrap failed:', error);
   } finally {
@@ -841,30 +754,9 @@ async function bootstrapApp() {
   }
 }
 
-async function bootstrapCommonApp() {
-  if (commonAppBootstrapped) {
-    return;
-  }
-  commonAppBootstrapped = true;
-
-  try {
-    // RTL configuration is handled by rtl-config.js before bootstrap runs.
-    initializeLocalizedNumericInputHandling();
-    initializeApp();
-    setupEventListeners();
-    initializeConnectionMonitoring();
-    await updateConnectionStatus();
-  } catch (error) {
-    commonAppBootstrapped = false;
-    throw error;
-  } finally {
-    notifyRendererBootstrapComplete();
-  }
-}
-
 // Initialize the application
 document.addEventListener('DOMContentLoaded', () => {
-  initializeLoginScreen();
+  initializeAppSession();
 });
 
 function updateModalScrollLock() {
@@ -956,6 +848,12 @@ function initializeApp() {
 }
 
 function setupEventListeners() {
+  documentImportPicker = bindDocumentImportPicker((entry) => (
+    entry.type === DOCUMENT_TYPES.oil ? previewImportedOilInvoice(entry) : previewImportedMonthlyReport(entry)
+  ));
+  const oilForm = document.getElementById('oil-invoice-form');
+  oilForm.addEventListener('input', updateOilImportReview);
+  oilForm.addEventListener('change', updateOilImportReview);
   setupHomeChartToggle();
   initializeHomeLayoutEditor();
   setupAnnualInventoryCalculator();
@@ -1009,6 +907,7 @@ function setupEventListeners() {
   handleHeaderScroll();
   initializeModalScrollLock();
   setupAppUserModalLivePreview();
+  document.getElementById('startup-username').addEventListener('change', saveStartupOperator);
 
   // Modal click outside to close
   document.addEventListener('click', (e) => {
@@ -1115,7 +1014,7 @@ function removePageBackButtons() {
 }
 
 function shouldShowPageBackButton(screenName) {
-  return Boolean(screenName && screenName !== 'home' && screenName !== 'land-dashboard');
+  return Boolean(screenName && screenName !== 'home');
 }
 
 function getPageTitleElement(screenElement, screenName) {
@@ -1128,7 +1027,6 @@ function getPageTitleElement(screenElement, screenName) {
         '.settings-content h2'
       ]
     : [
-        '.land-hero h2',
         '.customer-invoices-header h2',
         '.profit-header h2',
         '.accounting-header h2',
@@ -1194,11 +1092,6 @@ function navigateBack() {
     return;
   }
 
-  if (currentAppModule === 'land' && currentScreen !== 'land-dashboard') {
-    showScreen('land-dashboard');
-    return;
-  }
-
   // Fallback: go to home unless already there
   if (currentScreen !== 'home') {
     showScreen('home');
@@ -1261,7 +1154,7 @@ function showScreenWithoutHistory(screenName) {
     showMessage('هذه الشاشة تتطلب اتصالاً بالإنترنت', 'warning');
     return;
   }
-  if (screenName === 'home' || screenName === 'land-dashboard') {
+  if (screenName === 'home') {
     currentParentScreen = null;
   }
 
@@ -1358,21 +1251,6 @@ function showScreenWithoutHistory(screenName) {
       break;
     case 'annual-inventory':
       refreshAnnualInventoryView();
-      break;
-    case 'land-dashboard':
-      initializeLandModule();
-      break;
-    case 'land-plots':
-      loadLandPlots();
-      break;
-    case 'land-tenants':
-      loadLandTenants();
-      break;
-    case 'land-assignments':
-      loadLandAssignments();
-      break;
-    case 'land-reports':
-      loadLandReports();
       break;
   }
 
@@ -6153,7 +6031,88 @@ async function saveMovement() {
 }
 
 // Oil Invoice Functions
-async function saveOilInvoice() {
+function setImportedFieldInvalid(input, invalid) {
+  input?.classList.toggle('document-import-invalid', invalid);
+  if (invalid) input?.setAttribute('aria-invalid', 'true');
+  else input?.removeAttribute('aria-invalid');
+}
+
+function isValidImportedNumber(input, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) {
+  const value = parseLocalizedNumber(input?.value);
+  return Number.isFinite(value) && value >= minimum && value <= maximum;
+}
+
+function clearOilImportReview() {
+  oilImportReview = null;
+  ['oil-invoice-number', 'oil-invoice-date', 'immediate-discount', 'martyrs-tax'].forEach((id) => {
+    setImportedFieldInvalid(document.getElementById(id), false);
+  });
+  renderDocumentImportReview(document.getElementById('oil-document-import-review'), null);
+}
+
+function cancelOilImportReview() {
+  if (!oilImportReview || oilInvoiceSaving) return;
+  const { previous } = oilImportReview;
+  clearOilImportReview();
+  document.getElementById('oil-items-list').replaceChildren(...previous.items);
+  previous.values.forEach(([id, value]) => { document.getElementById(id).value = value; });
+  oilItemCounter = previous.itemCounter;
+  calculateOilInvoiceSummary();
+}
+
+async function previewImportedOilInvoice(source) {
+  if (oilInvoiceSaving) throw new Error('انتظر حتى يكتمل حفظ الفاتورة الحالية.');
+  const [products, existing] = await Promise.all([
+    loadInvoiceOilProducts(),
+    ipcRenderer.invoke('get-oil-invoices')
+  ]);
+  const list = document.getElementById('oil-items-list');
+  const values = ['oil-invoice-date', 'oil-invoice-number', 'immediate-discount', 'martyrs-tax'];
+  const previous = oilImportReview?.previous || {
+    items: [...list.children],
+    values: values.map((id) => [id, document.getElementById(id).value]),
+    itemCounter: oilItemCounter
+  };
+  oilImportReview = { source, previous, existing };
+  list.replaceChildren();
+  oilItemCounter = 0;
+  document.getElementById('oil-invoice-date').value = source.date || '';
+  document.getElementById('oil-invoice-number').value = source.invoice_number || '';
+  document.getElementById('immediate-discount').value = source.immediate_discount ?? '';
+  document.getElementById('martyrs-tax').value = source.martyrs_tax ?? '';
+
+  try {
+    for (const [index, item] of source.oil_items.entries()) {
+      const row = await addOilItem();
+      row.dataset.importSourceIndex = String(index);
+      const product = findOilImportProduct(item, products);
+      if (product) {
+        const key = product.product_code || product.oil_type;
+        row.querySelector('.oil-type-select').value = key;
+        updateOilType(row.id, key);
+      }
+      const quantity = row.querySelector('.oil-quantity');
+      quantity.value = item.quantity ?? '';
+      row.querySelector('.oil-purchase-price').value = item.unit_price_piastres === null ? '' : item.unit_price_piastres / 100;
+      row.querySelector('.oil-iva').value = source.vat_rate ?? '';
+      const reference = document.createElement('p');
+      reference.className = 'document-import-origin';
+      reference.textContent = [
+        item.product_name || 'اسم المنتج غير مقروء', item.package, item.supplier_code,
+        item.line_total == null ? '' : `القيمة المطبوعة ${formatArabicCurrency(item.line_total)}`
+      ].filter(Boolean).join(' · ');
+      row.append(reference);
+      calculateOilItem.call(quantity);
+    }
+    calculateOilInvoiceSummary();
+    updateOilImportReview();
+  } catch (error) {
+    cancelOilImportReview();
+    throw error;
+  }
+}
+
+function collectOilInvoiceData() {
   const discountInput = document.getElementById('immediate-discount');
   const taxInput = document.getElementById('martyrs-tax');
 
@@ -6182,22 +6141,95 @@ async function saveOilInvoice() {
         quantity: quantity,
         purchase_price: purchasePrice,
         iva: iva,
-        total_purchase: totalPurchase
+        total_purchase: totalPurchase,
+        ...(item.dataset.importSourceIndex !== undefined && { source_index: Number(item.dataset.importSourceIndex) })
       });
     }
   });
 
-  if (invoiceData.oil_items.length === 0) {
+  return invoiceData;
+}
+
+function updateOilImportReview() {
+  if (!oilImportReview) return null;
+  const { source, existing } = oilImportReview;
+  const invoice = collectOilInvoiceData();
+  const errors = [];
+  const date = document.getElementById('oil-invoice-date');
+  const number = document.getElementById('oil-invoice-number');
+  const validDate = isImportDate(date.value);
+  const hasNumber = Boolean(number.value.trim());
+  const duplicate = invoiceAlreadyExists(invoice, existing);
+  setImportedFieldInvalid(date, !validDate);
+  setImportedFieldInvalid(number, !hasNumber || duplicate);
+  if (!validDate || !hasNumber) errors.push('أدخل تاريخ الفاتورة ورقمها.');
+  if (duplicate) errors.push('تم تسجيل فاتورة زيوت بهذا الرقم والتاريخ من قبل.');
+
+  const discount = document.getElementById('immediate-discount');
+  const tax = document.getElementById('martyrs-tax');
+  const validDiscount = isValidImportedNumber(discount);
+  const validTax = isValidImportedNumber(tax);
+  setImportedFieldInvalid(discount, !validDiscount);
+  setImportedFieldInvalid(tax, !validTax);
+  if (!validDiscount || !validTax) errors.push('راجع الخصم الفورى وضريبة تكريم شهداء.');
+
+  document.querySelectorAll('#oil-items-list .oil-item').forEach((row, index) => {
+    const product = row.querySelector('.oil-type-select');
+    const quantity = row.querySelector('.oil-quantity');
+    const price = row.querySelector('.oil-purchase-price');
+    const vat = row.querySelector('.oil-iva');
+    const invalid = [
+      [product, !row.dataset.oil],
+      [quantity, !isValidImportedOilQuantity(parseLocalizedNumber(quantity?.value))],
+      [price, !isValidImportedNumber(price)],
+      [vat, !isValidImportedNumber(vat, 0, 100)]
+    ];
+    invalid.forEach(([input, invalidValue]) => setImportedFieldInvalid(input, invalidValue));
+    if (invalid.some(([, invalidValue]) => invalidValue)) {
+      errors.push(`راجع المنتج والكمية الصحيحة والسعر والضريبة في السطر ${index + 1}.`);
+    }
+  });
+  if (!invoice.oil_items.length) errors.push('أضف منتجاً واحداً على الأقل.');
+  const warnings = errors.length ? [] : checkOilImportAmounts(invoice, source);
+  if (source.invoice_total === null) warnings.push('إجمالي الفاتورة المطبوع غير مقروء.');
+  if (source.vat_amount === null) warnings.push('قيمة الضريبة المطبوعة غير مقروءة.');
+  if (source.oil_items.some((item) => item.line_total === null)) warnings.push('بعض قيم السطور المطبوعة غير مقروءة.');
+  renderDocumentImportReview(document.getElementById('oil-document-import-review'), {
+    errors, warnings: [...source.notes, ...warnings], cancel: cancelOilImportReview
+  });
+  return { errors, warnings };
+}
+
+async function saveOilInvoice() {
+  if (oilInvoiceSaving) return;
+  const invoiceData = collectOilInvoiceData();
+  const review = oilImportReview;
+
+  if (invoiceData.oil_items.length === 0 && !review) {
     showMessage('يرجى إدخال بيانات على الأقل لنوع واحد من الزيوت', 'error');
     return;
   }
 
+  const saveButton = document.getElementById('oil-invoice-save-btn');
+  oilInvoiceSaving = true;
+  saveButton.disabled = true;
 	  try {
+    if (review) {
+      const check = updateOilImportReview();
+      if (check.errors.length) {
+        document.querySelector('#oil-invoice-form .document-import-invalid')?.focus();
+        showMessage(check.errors[0], 'warning');
+        return;
+      }
+      if (check.warnings.length && !confirm(`${check.warnings.join('\n')}\n\nهل تريد الحفظ بعد المراجعة؟`)) return;
+    }
 	    // Save the oil invoice
-	    await ipcRenderer.invoke('add-oil-invoice', invoiceData);
+	    const payload = review ? { ...invoiceData, document_import: true } : invoiceData;
+	    await ipcRenderer.invoke('add-oil-invoice', payload);
 	    invalidateViewDataCaches();
 
 	    showMessage('تم حفظ فاتورة الزيوت بنجاح', 'success');
+	    if (review) documentImportPicker.markSaved(review.source);
     resetOilInvoiceForm();
     
     // Update depot screen if currently on depot screen
@@ -6209,12 +6241,21 @@ async function saveOilInvoice() {
       }
     }
   } catch (error) {
-    showMessage('حدث خطأ أثناء حفظ فاتورة الزيوت', 'error');
+    const duplicate = review && error.message?.includes('تم تسجيل فاتورة زيوت بهذا الرقم والتاريخ');
+    if (duplicate) {
+      review.existing = [...review.existing, invoiceData];
+      updateOilImportReview();
+    }
+    showMessage(duplicate ? 'تم تسجيل فاتورة زيوت بهذا الرقم والتاريخ من قبل.' : 'حدث خطأ أثناء حفظ فاتورة الزيوت', 'error');
     console.error('Error saving oil invoice:', error);
+  } finally {
+    oilInvoiceSaving = false;
+    saveButton.disabled = false;
   }
 }
 
 function resetOilInvoiceForm() {
+  clearOilImportReview();
   // Clear all oil items
   const oilItemsList = document.getElementById('oil-items-list');
   oilItemsList.innerHTML = '';
@@ -6379,6 +6420,7 @@ async function addOilItem() {
 
   // Setup listeners for the new item
   setupOilCalculationListeners();
+  return oilItem;
 }
 
 function removeOilItem(itemId) {
@@ -6386,6 +6428,7 @@ function removeOilItem(itemId) {
   if (item) {
     item.remove();
     calculateOilInvoiceSummary();
+    updateOilImportReview();
   }
 }
 
@@ -6396,7 +6439,7 @@ function updateOilType(itemId, oilType) {
       item.dataset.oil = '';
       item.dataset.oilCode = '';
       const ivaInput = item.querySelector('.oil-iva');
-      if (ivaInput) {
+      if (ivaInput && item.dataset.importSourceIndex === undefined) {
         ivaInput.value = '';
         calculateOilItem.call(ivaInput);
       }
@@ -6415,7 +6458,7 @@ function updateOilType(itemId, oilType) {
 
     const ivaInput = item.querySelector('.oil-iva');
     if (ivaInput) {
-      ivaInput.value = formatPrice(vat);
+      if (item.dataset.importSourceIndex === undefined) ivaInput.value = formatPrice(vat);
       calculateOilItem.call(ivaInput);
     }
   }
@@ -6845,7 +6888,9 @@ function activateSettingsSection(sectionName) {
   const targetSection = document.getElementById(`settings-section-${sectionName}`);
   if (!targetSection) return false;
 
-  updatePageNavigation('settings', sectionName, currentParentScreen || 'home');
+  if (currentScreen === 'settings') {
+    updatePageNavigation('settings', sectionName, currentParentScreen || 'home');
+  }
   return true;
 }
 
@@ -6985,30 +7030,6 @@ function getActionDeleteIconSvg() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
       <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/>
       <path fill-rule="evenodd" d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/>
-    </svg>
-  `;
-}
-
-function getLandPaymentIconSvg() {
-  return `
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-      <path d="M1 4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1H1V4zm0 3h14v5a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7zm3 3.5a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1H4z"/>
-    </svg>
-  `;
-}
-
-function getLandRenewIconSvg() {
-  return `
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-      <path d="M8 3a5 5 0 1 1-4.47 7.24.75.75 0 1 1 1.34-.67A3.5 3.5 0 1 0 8 4.5H6.56l.72.72a.75.75 0 0 1-1.06 1.06L4.22 4.28a.75.75 0 0 1 0-1.06l2-2a.75.75 0 1 1 1.06 1.06L6.56 3H8z"/>
-    </svg>
-  `;
-}
-
-function getLandArchiveIconSvg() {
-  return `
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-      <path d="M2 2.5A1.5 1.5 0 0 1 3.5 1h9A1.5 1.5 0 0 1 14 2.5V4H2V2.5zM1 5h14v7.5A1.5 1.5 0 0 1 13.5 14h-11A1.5 1.5 0 0 1 1 12.5V5zm5 2.75a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5H6z"/>
     </svg>
   `;
 }
@@ -11778,6 +11799,7 @@ function normalizeAccountingRowsForRender(rows = [], options = {}) {
     row_key: String(row?.row_key || '').trim(),
     label: String(row?.label || '').trim(),
     amount: row?.amount === '' ? '' : parseAnnualInventoryValue(row?.amount),
+    imported: row?.imported === true,
     fixed: row?.fixed === true,
     auto: row?.auto === true,
     locked: row?.locked === true,
@@ -11827,10 +11849,10 @@ function renderAccountingSide(side, rows) {
     const numericAmount = parseAnnualInventoryValue(row.amount);
     const labelEditableInPageMode = pageEditActive && row.can_save_default && !row.locked && String(row.label || '').trim();
     const labelReadonly = row.locked || (pageEditActive ? !labelEditableInPageMode : (row.fixed || readOnly)) ? 'readonly' : '';
-    const amountReadonly = pageEditActive || readOnly || (row.auto && !canEditAccountingPreviousIncreaseValue(row, numericAmount)) ? 'readonly' : '';
+    const amountReadonly = pageEditActive || readOnly || (row.auto && !row.imported && !canEditAccountingPreviousIncreaseValue(row, numericAmount)) ? 'readonly' : '';
     const disabled = readOnly && !pageEditActive ? 'disabled' : '';
     const labelSuggestionsEnabled = !pageEditActive && !readOnly && !row.fixed && !row.locked && !row.auto;
-    const amountValue = row.amount === '' || Math.abs(numericAmount) < 0.0001
+    const amountValue = row.amount === '' || (!row.imported && Math.abs(numericAmount) < 0.0001)
       ? ''
       : formatArabicNumberFixed(numericAmount);
     const savedSetting = accountingState.labelDefaults?.[row.row_key];
@@ -11855,6 +11877,7 @@ function renderAccountingSide(side, rows) {
       <tr
         data-accounting-side="${escapeHtml(side)}"
         data-accounting-index="${index}"
+        ${row.imported ? 'data-imported-ledger-row' : ''}
         data-accounting-row-key="${escapeHtml(row.row_key)}"
         data-accounting-fixed="${row.fixed ? '1' : '0'}"
         data-accounting-locked="${row.locked ? '1' : '0'}"
@@ -12121,9 +12144,11 @@ function renderAccountingFuelRows(rows = []) {
     const removeCell = removable
       ? `<button type="button" class="accounting-fuel-remove" title="حذف الصف" aria-label="حذف الصف" ${disabled}>×</button>`
       : '<span class="accounting-fuel-remove-placeholder" aria-hidden="true"></span>';
+    const reference = row?.import_reference;
+    const date = reference ? row.date : row?.date || getAccountingFuelDefaultDate();
     return `
-      <div class="accounting-fuel-table accounting-fuel-row" data-accounting-fuel-index="${index}" data-accounting-fuel-base="${row?.base === true ? '1' : '0'}">
-        <input type="date" class="accounting-fuel-input accounting-fuel-date" value="${escapeHtml(row?.date || getAccountingFuelDefaultDate())}" min="${escapeHtml(bounds.min)}" max="${escapeHtml(bounds.max)}" ${disabled}>
+      <div class="accounting-fuel-table accounting-fuel-row" data-accounting-fuel-index="${index}" data-accounting-fuel-base="${row?.base === true ? '1' : '0'}"${reference ? ` data-import-reference="${escapeHtml(reference)}"` : ''}>
+        <input type="date" class="accounting-fuel-input accounting-fuel-date" value="${escapeHtml(date)}" min="${escapeHtml(bounds.min)}" max="${escapeHtml(bounds.max)}" ${disabled}>
         <select class="accounting-fuel-select" ${disabled}>
           ${getAccountingFuelOptions(row?.product_code, row?.fuel_type)}
         </select>
@@ -12131,13 +12156,14 @@ function renderAccountingFuelRows(rows = []) {
         <input type="text" class="accounting-fuel-input accounting-fuel-price" inputmode="decimal" dir="ltr" lang="en" autocomplete="off" placeholder="سعر الشراء" value="${escapeHtml(purchasePriceDisplay)}" title="${escapeHtml(purchasePriceDisplay)}" readonly ${disabled}>
         <input type="text" class="accounting-fuel-input accounting-fuel-total" dir="ltr" lang="en" autocomplete="off" placeholder="الإجمالي" value="${total > 0 ? escapeHtml(formatArabicNumberFixed(total)) : ''}" readonly disabled>
         ${removeCell}
+        ${reference ? `<small class="document-import-origin">${escapeHtml(reference)}</small>` : ''}
       </div>
     `;
   }).join('');
 
   calculateAccountingFuelTotals();
   updateAccountingModeControls();
-  if (!readOnly && !accountingState.pageEditMode) {
+  if (!readOnly && !accountingState.pageEditMode && !monthlyImportReview) {
     prefillAccountingFuelPricesForBaseRows();
   }
 }
@@ -12161,7 +12187,8 @@ function collectAccountingFuelRows(options = {}) {
       quantity,
       purchase_price: purchasePrice,
       total: getAccountingFuelRowTotal({ fuel_type: fuelType, quantity, purchase_price: purchasePrice }),
-      base: row.dataset.accountingFuelBase === '1'
+      base: row.dataset.accountingFuelBase === '1',
+      ...(includeEmpty && row.dataset.importReference && { import_reference: row.dataset.importReference })
     };
   }).filter((row) => includeEmpty || isAccountingFuelRowFilled(row));
 }
@@ -12199,7 +12226,8 @@ function calculateAccountingFuelRow(rowElement) {
 async function prefillAccountingFuelPrice(rowElement, options = {}) {
   if (!rowElement || getAccountingReadOnly()) return;
   const markDirty = options.markDirty !== false;
-  const date = rowElement.querySelector('.accounting-fuel-date')?.value || getAccountingFuelDefaultDate();
+  const dateValue = rowElement.querySelector('.accounting-fuel-date')?.value;
+  const date = dateValue || getAccountingFuelDefaultDate();
   const select = rowElement.querySelector('.accounting-fuel-select');
   const selected = select?.selectedOptions?.[0];
   const productCode = String(selected?.dataset?.productCode || '').trim();
@@ -12207,6 +12235,8 @@ async function prefillAccountingFuelPrice(rowElement, options = {}) {
   if (!fuelType && !productCode) return;
 
   const prices = await getAccountingPurchasePricesByDate(date);
+  if (!rowElement.isConnected || rowElement.querySelector('.accounting-fuel-date')?.value !== dateValue
+    || rowElement.querySelector('.accounting-fuel-select')?.selectedOptions?.[0] !== selected) return;
   const match = prices.find((item) => (
     (productCode && String(item?.product_code || '').trim() === productCode)
     || String(item?.fuel_type || '').trim() === fuelType
@@ -12236,6 +12266,10 @@ async function prefillAccountingFuelPricesForBaseRows() {
 }
 
 function markAccountingChanged() {
+  if (monthlyImportReview) {
+    updateMonthlyImportReview();
+    return;
+  }
   if (accountingState.pageEditMode) {
     markAccountingPageSettingsChanged();
     return;
@@ -12262,6 +12296,146 @@ function collectAccountingDocumentFromPage() {
   };
 }
 
+function renderAccountingDocumentRows(data) {
+  renderAccountingSide('debit', data.debit_rows || []);
+  renderAccountingSide('credit', data.credit_rows || []);
+  renderAccountingFuelRows(data.fuel_purchase_rows || []);
+  calculateAccountingPageTotals();
+  updateAccountingModeControls();
+}
+
+function clearMonthlyImportReview() {
+  monthlyImportReview = null;
+  renderDocumentImportReview(document.getElementById('accounting-document-import-review'), null);
+}
+
+function cancelMonthlyImportReview() {
+  if (!monthlyImportReview || accountingDocumentSaving) return;
+  const { previous, editMode } = monthlyImportReview;
+  clearMonthlyImportReview();
+  accountingState.editMode = editMode;
+  renderAccountingDocumentRows(previous);
+  setAccountingSaveStatus(editMode ? 'edit' : accountingState.isFinal ? 'readonly' : 'idle');
+}
+
+async function previewImportedMonthlyReport(source) {
+  if (accountingState.loading || accountingState.pageEditMode || accountingDocumentSaving) {
+    throw new Error('أغلق إدارة البيانات أو انتظر حتى ينتهي التحميل والحفظ.');
+  }
+  if (!source.month_key) throw new Error('الشهر غير مقروء. راجع شهر المستند في ملف JSON.');
+  if (monthlyImportReview) cancelMonthlyImportReview();
+  if (source.month_key !== accountingState.monthKey && accountingState.editMode && accountingState.dirty) {
+    throw new Error('احفظ تعديلات الشهر المفتوح أو تجاهلها قبل فتح شهر آخر.');
+  }
+  await flushAccountingDraftAutoSave();
+  if (!accountingState.data || source.month_key !== accountingState.monthKey) {
+    if (!await loadAccountingMonth(source.month_key)) throw new Error('تعذر فتح شهر المستند.');
+  }
+
+  const { rows, warnings } = prepareMonthlyWithdrawals(source, accountingState.fuelProducts);
+  const dates = [...new Set(rows.filter((row) => row.date.startsWith(`${source.month_key}-`) && row.fuel_type).map((row) => row.date))];
+  const [dailyPricesByDate, previousMonth] = await Promise.all([
+    Promise.all(dates.map(async (date) => [date, await getAccountingPurchasePricesByDate(date)])),
+    ipcRenderer.invoke('get-previous-accounting-increase', { month_key: source.month_key }).catch((error) => {
+      console.warn('Unable to load previous accounting balance for import:', error);
+      return null;
+    })
+  ]);
+  const prices = new Map(dailyPricesByDate);
+  rows.forEach((row) => {
+    const dailyPrices = prices.get(row.date) || [];
+    const match = dailyPrices.find((item) => (row.product_code && item.product_code === row.product_code)
+      || (row.fuel_type && item.fuel_type === row.fuel_type));
+    const price = Number(match?.price);
+    row.purchase_price = Number.isFinite(price) && price > 0 ? price : '';
+  });
+
+  const previous = collectAccountingDocumentFromPage();
+  const savedPreviousIncrease = previousMonth?.available === true && Number.isFinite(previousMonth.accounting_increase)
+    ? previousMonth.accounting_increase
+    : null;
+  const creditRows = buildImportedAccountingSide(source.credit_rows, 'credit', previous.credit_rows, {
+    monthKey: source.month_key,
+    savedPreviousIncrease
+  });
+  const carryRow = creditRows.find((row) => row.row_key === ACCOUNTING_PREVIOUS_INCREASE_ROW_KEY);
+  const missingPreviousIncrease = carryRow?.imported && carryRow.amount === '';
+  monthlyImportReview = { source, previous, warnings, missingPreviousIncrease, editMode: accountingState.editMode };
+  if (accountingState.isFinal) accountingState.editMode = true;
+  renderAccountingDocumentRows({
+    debit_rows: buildImportedAccountingSide(source.debit_rows, 'debit', previous.debit_rows),
+    credit_rows: creditRows,
+    fuel_purchase_rows: rows
+  });
+  setAccountingSaveStatus('edit', 'معاينة الاستيراد');
+  updateMonthlyImportReview();
+}
+
+function updateMonthlyImportReview() {
+  if (!monthlyImportReview) return null;
+  const { source, warnings: sourceWarnings, missingPreviousIncrease } = monthlyImportReview;
+  const errors = [];
+  const previousIncreaseInput = missingPreviousIncrease ? getAccountingPreviousIncreaseInput() : null;
+  const needsPreviousIncrease = missingPreviousIncrease
+    && !isValidImportedNumber(previousIncreaseInput, -Number.MAX_SAFE_INTEGER);
+  if (needsPreviousIncrease) {
+    errors.push('راجع مبلغ الشهر السابق وأدخله. لا يتوفر رصيد محفوظ له في البرنامج.');
+  }
+  for (const [side, label] of [['debit', 'المدين'], ['credit', 'الدائن']]) {
+    let incomplete = false;
+    let rowsEntered = 0;
+    document.querySelectorAll(`#accounting-${side}-body tr[data-accounting-side]`).forEach((row) => {
+      const statement = row.querySelector('[data-accounting-field="label"]');
+      const amount = row.querySelector('[data-accounting-field="amount"]');
+      const validLabel = Boolean(statement.value.trim());
+      const validAmount = isValidImportedNumber(amount, -Number.MAX_SAFE_INTEGER);
+      const required = row.hasAttribute('data-imported-ledger-row') || Boolean(amount.value.trim())
+        || (validLabel && row.dataset.accountingFixed !== '1');
+      if (validLabel && validAmount) rowsEntered += 1;
+      if (!required) {
+        setImportedFieldInvalid(statement, false);
+        setImportedFieldInvalid(amount, false);
+        return;
+      }
+      setImportedFieldInvalid(statement, !validLabel);
+      setImportedFieldInvalid(amount, !validAmount);
+      incomplete ||= !validLabel || (!validAmount && amount !== previousIncreaseInput);
+    });
+    if (incomplete) errors.push(`أكمل البيانات والمبالغ المحددة في الجانب ${label}.`);
+    else if (!rowsEntered && !(side === 'credit' && needsPreviousIncrease)) {
+      errors.push(`أضف بيانات الجانب ${label} من صفحة الملخص.`);
+    }
+  }
+
+  document.querySelectorAll('#accounting-fuel-rows .accounting-fuel-row').forEach((row, index) => {
+    const date = row.querySelector('.accounting-fuel-date');
+    const product = row.querySelector('.accounting-fuel-select');
+    const quantity = row.querySelector('.accounting-fuel-quantity');
+    const price = row.querySelector('.accounting-fuel-price');
+    if (!row.dataset.importReference && !quantity.value.trim()) return;
+    const fields = [
+      [date, !isImportDate(date.value) || !date.value.startsWith(`${source.month_key}-`)],
+      [product, !product.value],
+      [quantity, !isValidImportedNumber(quantity, Number.MIN_VALUE)],
+      [price, !isValidImportedNumber(price, Number.MIN_VALUE)]
+    ];
+    fields.forEach(([input, invalid]) => setImportedFieldInvalid(input, invalid));
+    if (fields.some(([, invalid]) => invalid)) {
+      errors.push(`راجع التاريخ والمنتج والكمية وسعر الشراء المسجل في صف الوقود ${index + 1}.`);
+    }
+  });
+
+  const warnings = [...sourceWarnings];
+  if (!errors.length) warnings.push(...checkMonthlyImportTotals(collectAccountingDocumentFromPage(), source));
+  if (source.reported.debit_total === null || source.reported.credit_total === null) {
+    warnings.push('بعض الإجماليات المطبوعة في صفحة الملخص غير مقروءة.');
+  }
+  renderDocumentImportReview(document.getElementById('accounting-document-import-review'), {
+    errors, warnings: [...source.notes, ...warnings], cancel: cancelMonthlyImportReview
+  });
+  return { errors, warnings };
+}
+
 function calculateAccountingPageTotals() {
   const data = collectAccountingDocumentFromPage();
   const debitTotal = data.debit_rows.reduce((sum, row) => sum + parseAnnualInventoryValue(row.amount), 0);
@@ -12279,6 +12453,7 @@ function calculateAccountingPageTotals() {
 }
 
 function renderAccountingDocument(documentRecord) {
+  clearMonthlyImportReview();
   const record = documentRecord || {};
   const data = record.data || record.active_data || {
     month_key: accountingState.monthKey,
@@ -12297,11 +12472,7 @@ function renderAccountingDocument(documentRecord) {
 
   syncAccountingMonthControls(accountingState.monthKey);
 
-  renderAccountingSide('debit', data.debit_rows);
-  renderAccountingSide('credit', data.credit_rows);
-  renderAccountingFuelRows(data.fuel_purchase_rows);
-  calculateAccountingPageTotals();
-  updateAccountingModeControls();
+  renderAccountingDocumentRows(data);
   setAccountingSaveStatus(accountingState.isFinal ? 'readonly' : 'idle');
 }
 
@@ -12404,10 +12575,12 @@ async function loadAccountingMonth(monthKey, options = {}) {
     ]);
     accountingState.labelSuggestions = normalizeAccountingLabelSuggestions(suggestions);
     renderAccountingDocument(record);
+    return true;
   } catch (error) {
     console.error('Error loading monthly accounting document:', error);
     showMessage('حدث خطأ أثناء تحميل المحاسبة الشهرية', 'error');
     setAccountingSaveStatus('error', 'خطأ في التحميل');
+    return false;
   } finally {
     accountingState.loading = false;
     if (loadingEl) loadingEl.style.display = 'none';
@@ -12434,7 +12607,7 @@ async function initializeAccountingPage() {
 }
 
 function scheduleAccountingDraftAutosave() {
-  if (accountingState.isFinal || accountingState.editMode || accountingState.loading) return;
+  if (monthlyImportReview || accountingState.isFinal || accountingState.editMode || accountingState.loading) return;
 
   accountingState.dirty = true;
   setAccountingSaveStatus('dirty');
@@ -12447,7 +12620,7 @@ function scheduleAccountingDraftAutosave() {
 }
 
 async function persistAccountingDraft() {
-  if (accountingState.isFinal || accountingState.editMode || !accountingState.dirty) return null;
+  if (monthlyImportReview || accountingState.isFinal || accountingState.editMode || !accountingState.dirty) return null;
 
   if (accountingState.autoSaveInFlight) {
     accountingState.autoSaveQueued = true;
@@ -12493,6 +12666,7 @@ async function persistAccountingDraft() {
 }
 
 async function flushAccountingDraftAutoSave() {
+  if (monthlyImportReview) return;
   if (accountingState.autoSaveTimer) {
     clearTimeout(accountingState.autoSaveTimer);
     accountingState.autoSaveTimer = null;
@@ -12513,6 +12687,22 @@ async function flushAccountingDraftAutoSave() {
 }
 
 async function saveAccountingDocument() {
+  if (accountingDocumentSaving || accountingState.loading) return;
+  const review = monthlyImportReview;
+  if (review) {
+    if (review.source.month_key !== accountingState.monthKey) {
+      showMessage('شهر المستند لا يطابق الشهر المفتوح.', 'error');
+      return;
+    }
+    const check = updateMonthlyImportReview();
+    if (check.errors.length) {
+      document.querySelector('#accounting-screen .document-import-invalid')?.focus();
+      showMessage(check.errors[0], 'warning');
+      return;
+    }
+    if (check.warnings.length && !confirm(`${check.warnings.join('\n')}\n\nهل تريد الحفظ بعد المراجعة؟`)) return;
+  }
+  accountingDocumentSaving = true;
   const saveBtn = document.getElementById('accounting-save-btn');
   if (saveBtn) saveBtn.disabled = true;
 
@@ -12527,6 +12717,7 @@ async function saveAccountingDocument() {
       month_key: accountingState.monthKey,
       data: collectAccountingDocumentFromPage()
     });
+    if (review) documentImportPicker.markSaved(review.source);
     renderAccountingDocument(record);
     setAccountingSaveStatus('saved');
     invalidateViewDataCaches();
@@ -12546,6 +12737,7 @@ async function saveAccountingDocument() {
     showMessage(error?.message || 'تعذر حفظ المحاسبة الشهرية', 'error');
     setAccountingSaveStatus('error');
   } finally {
+    accountingDocumentSaving = false;
     if (saveBtn) saveBtn.disabled = false;
   }
 }
@@ -12734,6 +12926,10 @@ function toggleAccountingMenu(event) {
 }
 
 async function toggleAccountingPageEditMode() {
+  if (monthlyImportReview) {
+    showMessage('احفظ بيانات الاستيراد أو ألغِ المعاينة أولاً.', 'warning');
+    return;
+  }
   closeAccountingMenu();
   if (accountingState.loading) {
     showMessage('انتظر حتى ينتهي تحميل المحاسبة', 'warning');
@@ -12908,7 +13104,13 @@ async function handleAccountingChange(event) {
   if (getAccountingReadOnly() || accountingState.loading || accountingState.pageEditMode) return;
 
   const row = target.closest('.accounting-fuel-row');
+  if (monthlyImportReview && row) {
+    row.querySelector('.accounting-fuel-price').value = '';
+    calculateAccountingFuelRow(row);
+    updateMonthlyImportReview();
+  }
   await prefillAccountingFuelPrice(row);
+  if (!row?.isConnected) return;
   calculateAccountingFuelRow(row);
   markAccountingChanged();
 }
@@ -19356,637 +19558,6 @@ function applyOfflineLocks() {
       salesToggleBtn.disabled = false;
       salesToggleBtn.removeAttribute('title');
     }
-  }
-}
-
-function landSeasonKey() {
-  const input = document.getElementById('land-season-key');
-  const value = input?.value?.trim() || landState.selectedSeasonKey || String(new Date().getFullYear());
-  landState.selectedSeasonKey = value;
-  if (input) input.value = value;
-  return value;
-}
-
-async function initializeLandModule() {
-  await refreshLandLookups();
-  bindLandAssignmentPreviewInputs();
-  await loadLandDashboard();
-}
-
-function landSeasonOptionKeys() {
-  const currentYear = new Date().getFullYear();
-  const existingYears = (landState.seasons || [])
-    .map((season) => parseInt(season.season_key, 10))
-    .filter((year) => Number.isInteger(year));
-  const selectedYear = parseInt(landState.selectedSeasonKey, 10);
-  const minYear = existingYears.length ? Math.min(...existingYears) : (Number.isInteger(selectedYear) ? selectedYear : currentYear);
-  const maxYear = Math.max(
-    currentYear,
-    Number.isInteger(selectedYear) ? selectedYear : currentYear,
-    existingYears.length ? Math.max(...existingYears) : currentYear
-  ) + 1;
-  const years = [];
-  for (let year = minYear; year <= maxYear; year += 1) {
-    years.push(String(year));
-  }
-  return years;
-}
-
-function fillLandSeasonOptions() {
-  const options = landSeasonOptionKeys();
-  const selected = landState.selectedSeasonKey || String(new Date().getFullYear());
-  ['land-season-key', 'land-plot-season', 'land-assignment-season'].forEach((id) => {
-    const select = document.getElementById(id);
-    if (!select) return;
-    const value = select.value || selected;
-    select.innerHTML = options.map((year) => `<option value="${escapeHtml(year)}">${escapeHtml(year)}</option>`).join('');
-    select.value = options.includes(value) ? value : (options.includes(selected) ? selected : options[0]);
-  });
-}
-
-async function handleLandSeasonChange() {
-  landSeasonKey();
-  fillLandSeasonOptions();
-  await refreshLandLookups();
-  await loadLandDashboard();
-}
-
-async function refreshLandLookups() {
-  const [plots, tenants, seasons] = await Promise.all([
-    ipcRenderer.invoke('land:list-plots', { season_key: landSeasonKey() }),
-    ipcRenderer.invoke('land:list-tenants', {}),
-    ipcRenderer.invoke('land:get-seasons')
-  ]);
-  landState.plots = Array.isArray(plots) ? plots : [];
-  landState.tenants = Array.isArray(tenants) ? tenants : [];
-  landState.seasons = Array.isArray(seasons) ? seasons : [];
-  fillLandSeasonOptions();
-  fillLandAssignmentOptions();
-}
-
-function landEmpty(text) {
-  return `<div class="empty-state">${escapeHtml(text)}</div>`;
-}
-
-function landStatusChip(label, status = '') {
-  const greenStatuses = new Set(['paid_full', 'available']);
-  const className = greenStatuses.has(status) ? 'success' : 'danger';
-  return `<span class="land-status-chip ${className}">${escapeHtml(label)}</span>`;
-}
-
-function formatLandWholeEgpFromCents(cents = 0) {
-  const numericCents = Number(cents);
-  const wholeEgp = Math.round((Number.isFinite(numericCents) ? numericCents : 0) / 100);
-  return `${wholeEgp} جنيه مصري`;
-}
-
-function renderLandTable(headers, rows, emptyText, className = '') {
-  if (!rows.length) return landEmpty(emptyText);
-  const tableClass = ['base-table', 'land-table', className].filter(Boolean).join(' ');
-  return `
-    <table class="${escapeHtml(tableClass)}">
-      <thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead>
-      <tbody>${rows.join('')}</tbody>
-    </table>
-  `;
-}
-
-async function loadLandDashboard() {
-  const container = document.getElementById('land-dashboard-metrics');
-  const plotsContainer = document.getElementById('land-dashboard-plots');
-  const assignmentsContainer = document.getElementById('land-dashboard-assignments');
-  if (!container) return;
-  container.innerHTML = landEmpty('جار تحميل البيانات...');
-  try {
-    const data = await ipcRenderer.invoke('land:get-dashboard', { season_key: landSeasonKey() });
-    container.innerHTML = [
-      ['عدد الأراضي', data.plots_count],
-      ['إجمالي المساحة', data.total_sahm_label],
-      ['المساحة المؤجرة', data.rented_sahm_label],
-      ['المساحة المتاحة', data.available_sahm_label],
-      ['الإيجار المتوقع', data.expected_rent_cents_egp],
-      ['المحصل', data.paid_cents_egp],
-      ['المتبقي', data.remaining_cents_egp],
-      ['مستأجرون غير مكتملين', data.incomplete_tenants]
-    ].map(([label, value]) => `
-      <div class="land-metric-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>
-    `).join('');
-
-    if (plotsContainer) {
-      plotsContainer.classList.add('land-sticky-first-column');
-      plotsContainer.innerHTML = renderLandTable(
-        ['الأرض', 'الإجمالي', 'المؤجر', 'المتاح', 'المتوقع'],
-        (data.plots || []).map((plot) => `
-          <tr>
-            <td>${escapeHtml(plot.name)}</td>
-            <td>${escapeHtml(plot.total_sahm_label)}</td>
-            <td>${escapeHtml(plot.rented_sahm_label)}</td>
-            <td>${escapeHtml(plot.available_sahm_label)}</td>
-            <td>${escapeHtml(formatLandWholeEgpFromCents(plot.expected_rent_cents))}</td>
-          </tr>
-        `),
-        'لا توجد أراض مسجلة',
-        'land-dashboard-table'
-      );
-    }
-
-    if (assignmentsContainer) {
-      assignmentsContainer.classList.add('land-sticky-first-column');
-      assignmentsContainer.innerHTML = renderLandTable(
-        ['الأرض', 'المستأجر', 'المساحة', 'الإيجار', 'المدفوع', 'المتبقي', 'الحالة'],
-        (data.assignments || []).map(renderLandAssignmentRowCompact),
-        'لا توجد عقود لهذا الموسم',
-        'land-dashboard-table'
-      );
-    }
-  } catch (error) {
-    console.error('Land dashboard error:', error);
-    container.innerHTML = landEmpty(error.message || 'تعذر تحميل بيانات الأراضي');
-  }
-}
-
-async function loadLandPlots() {
-  const container = document.getElementById('land-plots-list');
-  if (!container) return;
-  container.innerHTML = landEmpty('جار التحميل...');
-  try {
-    const plots = await ipcRenderer.invoke('land:list-plots', { season_key: landSeasonKey() });
-    landState.plots = plots;
-    container.innerHTML = renderLandTable(
-      ['الأرض', 'المساحة', 'المؤجر', 'المتاح', 'الحالة', 'إجراءات'],
-      plots.map((plot) => `
-        <tr>
-          <td>${escapeHtml(plot.name)}</td>
-          <td>${escapeHtml(plot.total_sahm_label)}</td>
-          <td>${escapeHtml(plot.rented_sahm_label)}</td>
-          <td>${escapeHtml(plot.available_sahm_label)}</td>
-          <td>${landStatusChip(landTexts.plotStatuses[plot.status] || plot.status)}</td>
-          <td><span class="land-row-actions">
-            <button type="button" class="btn btn-secondary btn-compact" onclick="editLandPlot(${plot.id})">تعديل</button>
-            <button type="button" class="btn btn-secondary btn-compact" onclick="archiveLandPlot(${plot.id})">أرشفة</button>
-          </span></td>
-        </tr>
-      `),
-      'لا توجد أراض مسجلة'
-    );
-    fillLandAssignmentOptions();
-  } catch (error) {
-    container.innerHTML = landEmpty(error.message || 'تعذر تحميل الأراضي');
-  }
-}
-
-function openLandPlotForm(plot = null) {
-  const form = document.getElementById('land-plot-form');
-  if (!form) return;
-  form.classList.remove('is-hidden');
-  document.getElementById('land-plot-id').value = plot?.id || '';
-  document.getElementById('land-plot-name').value = plot?.name || '';
-  document.getElementById('land-plot-season').value = landSeasonKey();
-  const parts = plot?.total_sahm_parts || { feddan: 0, qirat: 0, sahm: 0 };
-  document.getElementById('land-plot-feddan').value = parts.feddan || 0;
-  document.getElementById('land-plot-qirat').value = parts.qirat || 0;
-  document.getElementById('land-plot-sahm').value = parts.sahm || 0;
-  document.getElementById('land-plot-rent-mode').value = 'per_feddan';
-  document.getElementById('land-plot-rent-value').value = '';
-  document.getElementById('land-plot-notes').value = plot?.notes || '';
-}
-
-function closeLandPlotForm() {
-  document.getElementById('land-plot-form')?.classList.add('is-hidden');
-}
-
-function editLandPlot(id) {
-  const plot = landState.plots.find((item) => Number(item.id) === Number(id));
-  openLandPlotForm(plot);
-}
-
-async function saveLandPlot(confirmRecalculate = false) {
-  try {
-    const payload = {
-      id: document.getElementById('land-plot-id')?.value || '',
-      name: document.getElementById('land-plot-name')?.value || '',
-      location: '',
-      season_key: document.getElementById('land-plot-season')?.value || landSeasonKey(),
-      feddan: document.getElementById('land-plot-feddan')?.value || 0,
-      qirat: document.getElementById('land-plot-qirat')?.value || 0,
-      sahm: document.getElementById('land-plot-sahm')?.value || 0,
-      rent_mode: document.getElementById('land-plot-rent-mode')?.value || 'per_feddan',
-      rent_value: document.getElementById('land-plot-rent-value')?.value || '',
-      notes: document.getElementById('land-plot-notes')?.value || '',
-      confirm_recalculate_paid: confirmRecalculate
-    };
-    const result = await ipcRenderer.invoke('land:save-plot', payload);
-    if (result?.requiresConfirmation && confirm(result.message)) {
-      await saveLandPlot(true);
-      return;
-    }
-    closeLandPlotForm();
-    showMessage('تم حفظ الأرض', 'success');
-    await loadLandPlots();
-    await loadLandDashboard();
-  } catch (error) {
-    showMessage(error.message || 'تعذر حفظ الأرض', 'error');
-  }
-}
-
-async function archiveLandPlot(id, confirmed = false) {
-  if (!confirmed && !confirm('هل تريد أرشفة هذه الأرض؟')) return;
-  const result = await ipcRenderer.invoke('land:archive-plot', { id, confirm: confirmed });
-  if (result?.requiresConfirmation && confirm(result.message)) {
-    await archiveLandPlot(id, true);
-    return;
-  }
-  await loadLandPlots();
-}
-
-async function loadLandTenants() {
-  const container = document.getElementById('land-tenants-list');
-  if (!container) return;
-  container.innerHTML = landEmpty('جار التحميل...');
-  try {
-    const tenants = await ipcRenderer.invoke('land:list-tenants', {});
-    landState.tenants = tenants;
-    container.innerHTML = renderLandTable(
-      ['الاسم', 'الهاتف', 'العنوان', 'العقود', 'إجمالي الإيجار', 'إجراءات'],
-      tenants.map((tenant) => `
-        <tr>
-          <td>${escapeHtml(tenant.full_name)}</td>
-          <td>${escapeHtml(tenant.phone || '-')}</td>
-          <td>${escapeHtml(tenant.village_address || '-')}</td>
-          <td>${escapeHtml(tenant.assignments_count || 0)}</td>
-          <td>${escapeHtml(tenant.total_rent_cents_egp || '0.00 جنيه مصري')}</td>
-          <td><span class="land-row-actions">
-            <button type="button" class="btn btn-secondary btn-compact" onclick="editLandTenant(${tenant.id})">تعديل</button>
-            <button type="button" class="btn btn-secondary btn-compact" onclick="archiveLandTenant(${tenant.id})">أرشفة</button>
-          </span></td>
-        </tr>
-      `),
-      'لا يوجد مستأجرون'
-    );
-    fillLandAssignmentOptions();
-  } catch (error) {
-    container.innerHTML = landEmpty(error.message || 'تعذر تحميل المستأجرين');
-  }
-}
-
-function openLandTenantForm(tenant = null) {
-  const form = document.getElementById('land-tenant-form');
-  if (!form) return;
-  form.classList.remove('is-hidden');
-  document.getElementById('land-tenant-id').value = tenant?.id || '';
-  document.getElementById('land-tenant-name').value = tenant?.full_name || '';
-  document.getElementById('land-tenant-phone').value = tenant?.phone || '';
-  document.getElementById('land-tenant-address').value = tenant?.village_address || '';
-  document.getElementById('land-tenant-document').value = tenant?.document_id || '';
-  document.getElementById('land-tenant-notes').value = tenant?.notes || '';
-}
-
-function closeLandTenantForm() {
-  document.getElementById('land-tenant-form')?.classList.add('is-hidden');
-}
-
-function editLandTenant(id) {
-  openLandTenantForm(landState.tenants.find((item) => Number(item.id) === Number(id)));
-}
-
-async function saveLandTenant() {
-  try {
-    await ipcRenderer.invoke('land:save-tenant', {
-      id: document.getElementById('land-tenant-id')?.value || '',
-      full_name: document.getElementById('land-tenant-name')?.value || '',
-      phone: document.getElementById('land-tenant-phone')?.value || '',
-      village_address: document.getElementById('land-tenant-address')?.value || '',
-      document_id: document.getElementById('land-tenant-document')?.value || '',
-      notes: document.getElementById('land-tenant-notes')?.value || ''
-    });
-    closeLandTenantForm();
-    showMessage('تم حفظ المستأجر', 'success');
-    await loadLandTenants();
-  } catch (error) {
-    showMessage(error.message || 'تعذر حفظ المستأجر', 'error');
-  }
-}
-
-async function archiveLandTenant(id, confirmed = false) {
-  if (!confirmed && !confirm('هل تريد أرشفة هذا المستأجر؟')) return;
-  const result = await ipcRenderer.invoke('land:archive-tenant', { id, confirm: confirmed });
-  if (result?.requiresConfirmation && confirm(result.message)) {
-    await archiveLandTenant(id, true);
-    return;
-  }
-  await loadLandTenants();
-}
-
-function fillLandAssignmentOptions() {
-  const plotSelect = document.getElementById('land-assignment-plot');
-  const tenantSelect = document.getElementById('land-assignment-tenant');
-  if (plotSelect) {
-    plotSelect.innerHTML = landState.plots.map((plot) => `<option value="${plot.id}">${escapeHtml(plot.name)}</option>`).join('');
-  }
-  if (tenantSelect) {
-    tenantSelect.innerHTML = landState.tenants.map((tenant) => `<option value="${tenant.id}">${escapeHtml(tenant.full_name)}</option>`).join('');
-  }
-}
-
-function landAssignmentPayloadFromForm() {
-  return {
-    id: document.getElementById('land-assignment-id')?.value || '',
-    plot_id: document.getElementById('land-assignment-plot')?.value || '',
-    tenant_id: document.getElementById('land-assignment-tenant')?.value || '',
-    season_key: document.getElementById('land-assignment-season')?.value || landSeasonKey(),
-    feddan: document.getElementById('land-assignment-feddan')?.value || 0,
-    qirat: document.getElementById('land-assignment-qirat')?.value || 0,
-    sahm: document.getElementById('land-assignment-sahm')?.value || 0,
-    rent_adjustment_mode: document.getElementById('land-assignment-rent-adjustment-mode')?.value || 'none',
-    rent_adjustment_value: document.getElementById('land-assignment-rent-adjustment-value')?.value || '',
-    manual_rent_note: document.getElementById('land-assignment-manual-note')?.value || '',
-    first_due_date: document.getElementById('land-assignment-first-due')?.value || '',
-    second_due_date: document.getElementById('land-assignment-second-due')?.value || '',
-    notes: document.getElementById('land-assignment-notes')?.value || ''
-  };
-}
-
-function bindLandAssignmentPreviewInputs() {
-  const form = document.getElementById('land-assignment-form');
-  if (!form || form.dataset.previewBound === '1') return;
-  form.dataset.previewBound = '1';
-  [
-    'land-assignment-plot',
-    'land-assignment-season',
-    'land-assignment-feddan',
-    'land-assignment-qirat',
-    'land-assignment-sahm',
-    'land-assignment-rent-adjustment-mode',
-    'land-assignment-rent-adjustment-value'
-  ].forEach((id) => {
-    const field = document.getElementById(id);
-    if (!field) return;
-    field.addEventListener('input', updateLandAssignmentRentPreview);
-    field.addEventListener('change', updateLandAssignmentRentPreview);
-  });
-}
-
-function revealLandAssignmentForm() {
-  const form = document.getElementById('land-assignment-form');
-  if (!form) return;
-  requestAnimationFrame(() => {
-    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
-}
-
-async function updateLandAssignmentRentPreview() {
-  const preview = document.getElementById('land-assignment-rent-preview');
-  if (!preview) return;
-  const payload = landAssignmentPayloadFromForm();
-  if (!payload.plot_id) {
-    preview.textContent = 'إجمالي الإيجار: اختر الأرض';
-    return;
-  }
-  const totalSurface = (parseInt(payload.feddan || 0, 10) * 576) + (parseInt(payload.qirat || 0, 10) * 24) + parseInt(payload.sahm || 0, 10);
-  if (!Number.isFinite(totalSurface) || totalSurface <= 0) {
-    preview.textContent = 'إجمالي الإيجار: أدخل المساحة';
-    return;
-  }
-  try {
-    const result = await ipcRenderer.invoke('land:preview-assignment-rent', payload);
-    if (!result?.ready) {
-      preview.textContent = `إجمالي الإيجار: ${result?.message || '-'}`;
-      return;
-    }
-    preview.textContent = `إجمالي الإيجار: ${result.total_rent_cents_egp} | الأساسي: ${result.base_rent_cents_egp} | الزيادة: ${result.adjustment_cents_egp}`;
-  } catch (error) {
-    const message = String(error.message || '');
-    if (message.includes('No handler registered') || message.includes('land:preview-assignment-rent')) {
-      preview.textContent = 'إجمالي الإيجار: أعد تشغيل التطبيق لتفعيل حساب الإجمالي';
-      return;
-    }
-    preview.textContent = `إجمالي الإيجار: ${message || 'تعذر الحساب'}`;
-  }
-}
-
-async function loadLandAssignments() {
-  const container = document.getElementById('land-assignments-list');
-  if (!container) return;
-  container.innerHTML = landEmpty('جار التحميل...');
-  await refreshLandLookups();
-  try {
-    const assignments = await ipcRenderer.invoke('land:list-assignments', { season_key: landSeasonKey() });
-    landState.assignments = assignments;
-    container.innerHTML = renderLandTable(
-      ['الأرض', 'المستأجر', 'المساحة', 'الإيجار', 'القسط الأول', 'مدفوع ١', 'القسط الثاني', 'مدفوع ٢', 'المتبقي', 'الحالة', 'إجراءات'],
-      assignments.map((assignment) => `
-        <tr>
-          ${renderLandAssignmentCells(assignment)}
-          <td><span class="land-row-actions">
-            <button type="button" class="btn-icon land-action-icon" title="دفعة" aria-label="دفعة" onclick="openLandPaymentForm(${assignment.id})">${getLandPaymentIconSvg()}</button>
-            <button type="button" class="btn-icon land-action-icon" title="تعديل" aria-label="تعديل" onclick="editLandAssignment(${assignment.id})">${getActionEditIconSvg()}</button>
-            <button type="button" class="btn-icon land-action-icon" title="تجديد" aria-label="تجديد" onclick="renewLandAssignment(${assignment.id})">${getLandRenewIconSvg()}</button>
-            <button type="button" class="btn-icon btn-icon-danger land-action-icon" title="أرشفة" aria-label="أرشفة" onclick="archiveLandAssignment(${assignment.id})">${getLandArchiveIconSvg()}</button>
-          </span></td>
-        </tr>
-      `),
-      'لا توجد عقود'
-    );
-  } catch (error) {
-    container.innerHTML = landEmpty(error.message || 'تعذر تحميل العقود');
-  }
-}
-
-function renderLandAssignmentCells(assignment) {
-  return `
-    <td>${escapeHtml(assignment.plot_name || '-')}</td>
-    <td>${escapeHtml(assignment.tenant_name || '-')}</td>
-    <td>${escapeHtml(assignment.assigned_sahm_label || '-')}</td>
-    <td>${escapeHtml(assignment.rent_cents_egp || '0.00 جنيه مصري')}</td>
-    <td>${escapeHtml(assignment.first_expected_cents_egp || '0.00 جنيه مصري')}</td>
-    <td>${escapeHtml(assignment.first_paid_cents_egp || '0.00 جنيه مصري')}</td>
-    <td>${escapeHtml(assignment.second_expected_cents_egp || '0.00 جنيه مصري')}</td>
-    <td>${escapeHtml(assignment.second_paid_cents_egp || '0.00 جنيه مصري')}</td>
-    <td>${escapeHtml(assignment.remaining_cents_egp || '0.00 جنيه مصري')}</td>
-    <td>${landStatusChip(assignment.payment_status_label || landTexts.paymentStatuses[assignment.payment_status] || '-', assignment.payment_status)}</td>
-  `;
-}
-
-function renderLandAssignmentRowCompact(assignment) {
-  const tenantLabel = Number(assignment.assignment_count) > 1
-    ? `${assignment.tenant_name || '-'} (${assignment.assignment_count} عقود)`
-    : (assignment.tenant_name || '-');
-  return `
-    <tr>
-      <td>${escapeHtml(assignment.plot_name || '-')}</td>
-      <td>${escapeHtml(tenantLabel)}</td>
-      <td>${escapeHtml(assignment.assigned_sahm_label || '-')}</td>
-      <td>${escapeHtml(formatLandWholeEgpFromCents(assignment.rent_cents))}</td>
-      <td>${escapeHtml(formatLandWholeEgpFromCents(assignment.total_paid_cents))}</td>
-      <td>${escapeHtml(formatLandWholeEgpFromCents(assignment.remaining_cents))}</td>
-      <td>${landStatusChip(assignment.payment_status_label || '-', assignment.payment_status)}</td>
-    </tr>
-  `;
-}
-
-async function openLandAssignmentForm() {
-  await refreshLandLookups();
-  bindLandAssignmentPreviewInputs();
-  const form = document.getElementById('land-assignment-form');
-  if (!form) return;
-  form.classList.remove('is-hidden');
-  document.getElementById('land-assignment-id').value = '';
-  document.getElementById('land-assignment-season').value = landSeasonKey();
-  ['feddan', 'qirat', 'sahm'].forEach((name) => {
-    const input = document.getElementById(`land-assignment-${name}`);
-    if (input) input.value = 0;
-  });
-  document.getElementById('land-assignment-rent-adjustment-mode').value = 'none';
-  document.getElementById('land-assignment-rent-adjustment-value').value = '';
-  document.getElementById('land-assignment-manual-note').value = '';
-  document.getElementById('land-assignment-notes').value = '';
-  updateLandAssignmentRentPreview();
-  revealLandAssignmentForm();
-}
-
-async function editLandAssignment(id) {
-  const assignment = landState.assignments.find((item) => Number(item.id) === Number(id));
-  if (!assignment) return;
-  await refreshLandLookups();
-  bindLandAssignmentPreviewInputs();
-  const form = document.getElementById('land-assignment-form');
-  if (!form) return;
-  form.classList.remove('is-hidden');
-  document.getElementById('land-assignment-id').value = assignment.id || '';
-  document.getElementById('land-assignment-plot').value = assignment.plot_id || '';
-  document.getElementById('land-assignment-tenant').value = assignment.tenant_id || '';
-  document.getElementById('land-assignment-season').value = assignment.season_key || landSeasonKey();
-  const parts = assignment.assigned_sahm_parts || { feddan: 0, qirat: 0, sahm: 0 };
-  document.getElementById('land-assignment-feddan').value = parts.feddan || 0;
-  document.getElementById('land-assignment-qirat').value = parts.qirat || 0;
-  document.getElementById('land-assignment-sahm').value = parts.sahm || 0;
-  const rentAdjustmentCents = assignment.rent_adjustment_cents === null || assignment.rent_adjustment_cents === undefined
-    ? null
-    : Number(assignment.rent_adjustment_cents);
-  document.getElementById('land-assignment-rent-adjustment-mode').value = assignment.rent_adjustment_mode || 'none';
-  document.getElementById('land-assignment-rent-adjustment-value').value = Number.isFinite(rentAdjustmentCents) && rentAdjustmentCents > 0 ? formatPrice(rentAdjustmentCents / 100) : '';
-  document.getElementById('land-assignment-manual-note').value = assignment.manual_rent_note || '';
-  document.getElementById('land-assignment-first-due').value = assignment.first_due_date || '';
-  document.getElementById('land-assignment-second-due').value = assignment.second_due_date || '';
-  document.getElementById('land-assignment-notes').value = assignment.notes || '';
-  updateLandAssignmentRentPreview();
-  revealLandAssignmentForm();
-}
-
-function closeLandAssignmentForm() {
-  document.getElementById('land-assignment-form')?.classList.add('is-hidden');
-  const preview = document.getElementById('land-assignment-rent-preview');
-  if (preview) preview.textContent = 'إجمالي الإيجار: -';
-}
-
-async function saveLandAssignment(confirmRecalculate = false) {
-  try {
-    const result = await ipcRenderer.invoke('land:save-assignment', {
-      ...landAssignmentPayloadFromForm(),
-      confirm_recalculate_paid: confirmRecalculate
-    });
-    if (result?.requiresConfirmation && confirm(result.message)) {
-      await saveLandAssignment(true);
-      return;
-    }
-    closeLandAssignmentForm();
-    showMessage('تم حفظ العقد', 'success');
-    await loadLandAssignments();
-    await loadLandDashboard();
-  } catch (error) {
-    showMessage(error.message || 'تعذر حفظ العقد', 'error');
-  }
-}
-
-async function archiveLandAssignment(id, confirmed = false) {
-  if (!confirmed && !confirm('هل تريد أرشفة هذا العقد؟')) return;
-  const result = await ipcRenderer.invoke('land:archive-assignment', { id, confirm: confirmed });
-  if (result?.requiresConfirmation && confirm(result.message)) {
-    await archiveLandAssignment(id, true);
-    return;
-  }
-  await loadLandAssignments();
-}
-
-async function renewLandAssignment(id) {
-  if (!confirm('هل تريد تجديد هذا العقد للسنة التالية؟')) return;
-  try {
-    const result = await ipcRenderer.invoke('land:renew-assignment', { id });
-    showMessage(result?.message || 'تم تجديد العقد للسنة التالية', 'success');
-    await refreshLandLookups();
-    await loadLandAssignments();
-    await loadLandDashboard();
-  } catch (error) {
-    showMessage(error.message || 'تعذر تجديد العقد', 'error');
-  }
-}
-
-function openLandPaymentForm(assignmentId) {
-  const form = document.getElementById('land-payment-form');
-  if (!form) return;
-  form.classList.remove('is-hidden');
-  document.getElementById('land-payment-assignment-id').value = assignmentId;
-  document.getElementById('land-payment-installment').value = '1';
-  document.getElementById('land-payment-amount').value = '';
-  document.getElementById('land-payment-date').value = getTodayDate();
-  document.getElementById('land-payment-method').value = '';
-  document.getElementById('land-payment-reference').value = '';
-  document.getElementById('land-payment-notes').value = '';
-}
-
-function closeLandPaymentForm() {
-  document.getElementById('land-payment-form')?.classList.add('is-hidden');
-}
-
-async function saveLandPayment() {
-  try {
-    await ipcRenderer.invoke('land:add-payment', {
-      assignment_id: document.getElementById('land-payment-assignment-id')?.value || '',
-      installment_number: document.getElementById('land-payment-installment')?.value || '1',
-      amount: document.getElementById('land-payment-amount')?.value || '',
-      paid_at: document.getElementById('land-payment-date')?.value || getTodayDate(),
-      payment_method: document.getElementById('land-payment-method')?.value || '',
-      reference: document.getElementById('land-payment-reference')?.value || '',
-      notes: document.getElementById('land-payment-notes')?.value || ''
-    });
-    closeLandPaymentForm();
-    showMessage('تم حفظ الدفعة', 'success');
-    await loadLandAssignments();
-    await loadLandDashboard();
-  } catch (error) {
-    showMessage(error.message || 'تعذر حفظ الدفعة', 'error');
-  }
-}
-
-async function loadLandReports() {
-  const container = document.getElementById('land-reports-list');
-  if (!container) return;
-  container.innerHTML = landEmpty('جار التحميل...');
-  try {
-    const rows = await ipcRenderer.invoke('land:get-report', {
-      kind: document.getElementById('land-report-kind')?.value || 'complete',
-      season_key: landSeasonKey()
-    });
-    container.innerHTML = renderLandTable(
-      ['الأرض', 'المستأجر', 'المساحة', 'الإيجار', 'المدفوع', 'المتبقي', 'الحالة'],
-      rows.map(renderLandAssignmentRowCompact),
-      'لا توجد بيانات لهذا التقرير'
-    );
-  } catch (error) {
-    container.innerHTML = landEmpty(error.message || 'تعذر تحميل التقرير');
-  }
-}
-
-async function exportLandReport(format) {
-  try {
-    const channel = format === 'xlsx' ? 'land:export-report-xlsx' : (format === 'pdf' ? 'land:export-report-pdf' : 'land:export-report-csv');
-    const result = await ipcRenderer.invoke(channel, {
-      kind: document.getElementById('land-report-kind')?.value || 'complete',
-      season_key: landSeasonKey()
-    });
-    if (result?.success) showMessage('تم تصدير التقرير', 'success');
-  } catch (error) {
-    showMessage(error.message || 'تعذر تصدير التقرير', 'error');
   }
 }
 

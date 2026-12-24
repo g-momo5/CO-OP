@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const DatabaseManager = require('./database-manager');
 const SyncManager = require('./sync-manager');
+const { APP_USER_ROLES, isStartupOperator, selectStartupOperator } = require('./app-user-session');
 const { CustomerService, normalizeCustomerName } = require('./customer-service');
 const {
   createOilProduct,
@@ -19,7 +20,6 @@ const {
   todayDate
 } = require('./product-prices');
 const { withPostgresTransaction } = require('./postgres-transaction');
-const { LAND_TABLES, registerLandIpcHandlers } = require('./land-service');
 const {
   buildCascadeUpdates,
   shiftKey
@@ -55,6 +55,10 @@ const {
   splitDraftAndFinal
 } = require('./accounting/monthly-accounting');
 const { calculateOilInvoiceTotals } = require('./accounting/invoice-accounting');
+const { normalizeOilMovement } = require('./accounting/document-import');
+const {
+  prepareImportedOilInvoice, queueImportedOilInvoice, writeImportedOilInvoicePostgres
+} = require('./accounting/imported-oil-invoice-storage');
 const { calculateMonthlyProfit } = require('./accounting/monthly-profit');
 
 let mainWindow;
@@ -104,10 +108,6 @@ const DEFAULT_VOUCHER_CUSTOMERS = [
 ];
 const APP_DEVICE_ONLINE_WINDOW_MS = 5 * 60 * 1000;
 const APP_DEVICE_HEARTBEAT_MS = 60 * 1000;
-const APP_USER_ROLES = {
-  ADMIN: 'admin',
-  OPERATOR: 'operator'
-};
 const DEFAULT_APP_USERS = [
   {
     username: 'admin',
@@ -1211,7 +1211,7 @@ function verifyAppUserPassword(password, row = {}) {
   if (!row.password_hash) {
     return true;
   }
-  if (!row.password_salt) {
+  if (!password || !row.password_salt) {
     return false;
   }
 
@@ -1385,6 +1385,12 @@ async function getAppUserRows({ includeInactive = false } = {}) {
   return dbManager.sqlite.prepare(sql).all().map(normalizeAppUserRow);
 }
 
+async function getStartupUserChoices() {
+  const users = (await getAppUserRows()).map(publicAppUser);
+  const startupUser = selectStartupOperator(users, readAppSettingsFile().startupUsername);
+  return { users, startupUser };
+}
+
 async function getAppUserByUsername(username) {
   const safeUsername = normalizeAppUsername(username);
   if (!safeUsername) return null;
@@ -1400,7 +1406,7 @@ async function getAppUserByUsername(username) {
   if (dbManager?.isOnline && dbManager?.pgPool) {
     try {
       const result = await dbManager.pgPool.query(sql, [safeUsername]);
-      if (result.rows[0]) return normalizeAppUserRow(result.rows[0]);
+      return result.rows[0] ? normalizeAppUserRow(result.rows[0]) : null;
     } catch (error) {
       console.warn('Unable to load app user online:', error.message);
     }
@@ -1442,6 +1448,7 @@ async function seedDefaultAppUsers() {
     if (existing) {
       if (
         seed.username === 'CO-OP'
+        && existing.is_active !== 0
         && existing.avatar_type === 'asset'
         && (!existing.avatar_value || existing.avatar_value === 'assets/logo_cpc.png' || existing.avatar_value === '../assets/logo_cpc.png')
       ) {
@@ -1791,6 +1798,22 @@ async function getProductByCodeOrName(productType, productCode, productName) {
   return null;
 }
 
+async function insertOilMovement(movement) {
+  const product = await getProductByCodeOrName('oil', movement.product_code, movement.oil_type);
+  return executeInsert(
+    'INSERT INTO oil_movements (product_code, oil_type, date, type, quantity, invoice_number) VALUES ($1, $2, $3, $4, $5, $6)',
+    [
+      product?.product_code || movement.product_code || null,
+      product?.product_name || movement.oil_type,
+      movement.date,
+      movement.type,
+      movement.quantity,
+      movement.invoice_number ?? null
+    ],
+    'oil_movements'
+  );
+}
+
 async function findProductForPriceChange(type, name, item) {
   const code = String(item?.product_code || '').trim();
   const product = await getProductByCodeOrName(type, code, name);
@@ -1911,8 +1934,6 @@ function createProduct(productType, productName, price, extra = {}) {
 
 // IPC Handlers setup function
 function setupIPCHandlers() {
-  registerLandIpcHandlers(ipcMain, () => dbManager, { dialog });
-
   const PROFIT_MANUAL_FIELDS = [
     'fuel_diesel',
     'fuel_80',
@@ -2219,24 +2240,22 @@ function setupIPCHandlers() {
 
   const getPreviousAccountingIncreaseValue = async (monthKey) => {
     const normalizedMonth = normalizeMonthKey(monthKey);
-    if (!normalizedMonth) return { previous_month_key: null, accounting_increase: 0 };
-
-    const previousMonthKey = getPreviousMonthKey(normalizedMonth);
-    if (!previousMonthKey) return { previous_month_key: null, accounting_increase: 0 };
+    const previousMonthKey = normalizedMonth && getPreviousMonthKey(normalizedMonth);
+    const missing = { previous_month_key: previousMonthKey || null, accounting_increase: 0, available: false };
+    if (!previousMonthKey) return missing;
 
     const rows = await executeQuery(
       'SELECT final_data FROM monthly_accounting_documents WHERE month_key = $1 AND is_final = 1 LIMIT 1',
       [previousMonthKey]
     );
-    if (!rows.length) {
-      return { previous_month_key: previousMonthKey, accounting_increase: 0 };
-    }
+    if (!rows.length) return missing;
 
     const finalData = parseStoredObject(rows[0].final_data, {});
     const savedIncrease = parseOptionalNumber(finalData?.totals?.accounting_increase);
     const calculatedTotals = savedIncrease === null ? calculateAccountingTotals(finalData) : null;
     return {
       previous_month_key: previousMonthKey,
+      available: true,
       accounting_increase: savedIncrease === null
         ? toNumber(calculatedTotals?.accounting_increase)
         : savedIncrease
@@ -6119,13 +6138,7 @@ ipcMain.handle('get-sales-summary', async () => {
   // Oil movement handlers
   ipcMain.handle('add-oil-movement', async (event, movementData) => {
     try {
-      const { oil_type, date, type, invoice_number } = movementData;
-      const quantity = parseFloat(movementData.quantity);
-      const product = await getProductByCodeOrName('oil', movementData.product_code, oil_type);
-      const productCode = product?.product_code || movementData.product_code || null;
-      const productName = product?.product_name || oil_type;
-      const insertQuery = 'INSERT INTO oil_movements (product_code, oil_type, date, type, quantity, invoice_number) VALUES ($1, $2, $3, $4, $5, $6)';
-      return await executeInsert(insertQuery, [productCode, productName, date, type, quantity, invoice_number], 'oil_movements');
+      return await insertOilMovement(normalizeOilMovement(movementData));
     } catch (error) {
       console.error('Error adding oil movement:', error);
       throw error;
@@ -6733,6 +6746,28 @@ ipcMain.handle('get-sales-summary', async () => {
   // Oil invoice handlers
   ipcMain.handle('add-oil-invoice', async (event, invoiceData) => {
     try {
+      if (invoiceData.document_import === true) {
+        const invoice = prepareImportedOilInvoice(invoiceData);
+        for (const item of invoice.oil_items) {
+          const product = await getProductByCodeOrName('oil', item.product_code, item.oil_type);
+          if (!product) throw new Error('اختر منتج الزيت من القائمة قبل الحفظ.');
+          item.product_code = product.product_code || null;
+          item.oil_type = product.product_name;
+        }
+        if (dbManager.isOnline && dbManager.pgPool) {
+          try {
+            await writeImportedOilInvoicePostgres(dbManager.pgPool, invoice);
+            invalidateViewCache('oil_invoices');
+            return true;
+          } catch (error) {
+            if (!isDatabaseConnectionError(error)) throw error;
+            dbManager.isOnline = false;
+          }
+        }
+        queueImportedOilInvoice(dbManager, invoice);
+        invalidateViewCache('oil_invoices');
+        return true;
+      }
       const { date, invoice_number, immediate_discount, martyrs_tax, oil_items } = invoiceData;
 
       // Save each oil item as a separate record
@@ -6986,20 +7021,8 @@ ipcMain.handle('get-sales-summary', async () => {
   // General Settings Handlers
   ipcMain.handle('save-general-settings', async (event, settings) => {
     try {
-      const fs = require('fs');
-      const path = require('path');
-      const settingsPath = path.join(app.getPath('userData'), 'settings.json');
-
-      let existingSettings = {};
-      if (fs.existsSync(settingsPath)) {
-        try {
-          existingSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
-        } catch (error) {
-          existingSettings = {};
-        }
-      }
-
-      fs.writeFileSync(settingsPath, JSON.stringify({ ...existingSettings, ...settings }, null, 2));
+      const current = readAppSettingsFile();
+      writeAppSettingsFile({ ...current, ...settings, startupUsername: current.startupUsername });
       return { success: true };
     } catch (error) {
       console.error('Error saving general settings:', error);
@@ -7325,7 +7348,7 @@ ipcMain.handle('get-sales-summary', async () => {
       const purchasePrices = await executeQuery('SELECT * FROM purchase_prices');
       const priceHistory = await executeQuery('SELECT * FROM price_history ORDER BY created_at DESC');
       const purchasePriceHistory = await executeQuery('SELECT * FROM purchase_price_history ORDER BY created_at DESC');
-      const depotMovements = await executeQuery('SELECT * FROM depot_movements ORDER BY date DESC');
+      const depotMovements = await executeQuery('SELECT * FROM oil_movements ORDER BY date DESC');
       const safeBookMovements = await executeQuery('SELECT * FROM safe_book_movements ORDER BY date DESC, created_at DESC');
       const monthlyProfitInputs = await executeQuery('SELECT * FROM monthly_profit_inputs ORDER BY month_key DESC');
       const monthlyProfitCustomRows = await executeQuery('SELECT * FROM monthly_profit_custom_rows ORDER BY row_type ASC, display_order ASC');
@@ -7335,11 +7358,6 @@ ipcMain.handle('get-sales-summary', async () => {
       const accountingLabelSuggestionIgnores = await executeQuery('SELECT * FROM accounting_label_suggestion_ignores ORDER BY side ASC, label ASC');
       const homeLayoutSettings = await executeQuery('SELECT * FROM home_layout_settings ORDER BY key ASC');
       const appUsers = await executeQuery('SELECT * FROM app_users ORDER BY id ASC');
-      const landData = {};
-      for (const tableName of LAND_TABLES) {
-        const orderColumn = tableName === 'land_settings' ? 'key' : 'id';
-        landData[tableName] = await executeQuery(`SELECT * FROM ${tableName} ORDER BY ${orderColumn} ASC`);
-      }
 
       // Get general settings
       const settingsPath = path.join(app.getPath('userData'), 'settings.json');
@@ -7347,6 +7365,7 @@ ipcMain.handle('get-sales-summary', async () => {
       if (fs.existsSync(settingsPath)) {
         generalSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
         delete generalSettings.appDeviceId;
+        delete generalSettings.startupUsername;
       }
 
       const backupData = {
@@ -7367,7 +7386,6 @@ ipcMain.handle('get-sales-summary', async () => {
         accountingLabelSuggestionIgnores,
         homeLayoutSettings,
         appUsers,
-        landData,
         generalSettings
       };
 
@@ -7397,8 +7415,11 @@ ipcMain.handle('get-sales-summary', async () => {
       const fs = require('fs');
       const path = require('path');
 
-      // Clear existing data (optional - you may want to keep existing data)
-      // For now, we'll just add the imported data
+      // Old backups use the same depotMovements key but may lack product codes.
+      if (backupData.depotMovements != null && !Array.isArray(backupData.depotMovements)) {
+        throw new Error('بيانات حركات المخزن غير صالحة');
+      }
+      const depotMovements = (backupData.depotMovements ?? []).map(normalizeOilMovement);
 
       // Import fuel invoices
       if (backupData.fuelInvoices) {
@@ -7561,17 +7582,8 @@ ipcMain.handle('get-sales-summary', async () => {
       }
 
       // Import depot movements
-      if (backupData.depotMovements) {
-        for (const movement of backupData.depotMovements) {
-          const query = 'INSERT INTO depot_movements (oil_type, date, type, quantity, invoice_number) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING';
-          await executeInsert(query, [
-            movement.oil_type,
-            movement.date,
-            movement.type,
-            movement.quantity,
-            movement.invoice_number
-          ], 'depot_movements');
-        }
+      for (const movement of depotMovements) {
+        await insertOilMovement(movement);
       }
 
       // Import safe book movements
@@ -7785,31 +7797,14 @@ ipcMain.handle('get-sales-summary', async () => {
         }
       }
 
-      if (backupData.landData && typeof backupData.landData === 'object') {
-        for (const tableName of LAND_TABLES) {
-          const rows = Array.isArray(backupData.landData[tableName]) ? backupData.landData[tableName] : [];
-          for (const row of rows) {
-            const columns = Object.keys(row).filter((column) => row[column] !== undefined);
-            if (!columns.length) continue;
-            const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ');
-            const values = columns.map((column) => row[column]);
-            await executeInsert(
-              `INSERT INTO ${tableName} (${columns.join(', ')}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`,
-              values,
-              tableName
-            );
-          }
-        }
-      }
-
       // Import general settings
       if (backupData.generalSettings) {
-        const settingsPath = path.join(app.getPath('userData'), 'settings.json');
         const currentSettings = readAppSettingsFile();
-        fs.writeFileSync(settingsPath, JSON.stringify({
+        writeAppSettingsFile({
           ...backupData.generalSettings,
+          startupUsername: currentSettings.startupUsername,
           appDeviceId: currentSettings.appDeviceId || createStableDeviceId()
-        }, null, 2));
+        });
       }
 
       return { success: true };
@@ -7817,6 +7812,13 @@ ipcMain.handle('get-sales-summary', async () => {
       console.error('Error importing backup:', error);
       return { success: false, error: error.message };
     }
+  });
+
+  ipcMain.handle('login-default-app-user', async () => {
+    currentAppUser = null;
+    const { startupUser } = await getStartupUserChoices();
+    currentAppUser = startupUser;
+    return currentAppUser;
   });
 
   ipcMain.handle('get-login-users', async () => {
@@ -7830,11 +7832,11 @@ ipcMain.handle('get-sales-summary', async () => {
     const user = await getAppUserByUsername(username);
 
     if (!user || user.is_active === 0) {
-      throw new Error('المستخدم غير موجود');
+      return { success: false, error: 'هذا الحساب غير متاح' };
     }
 
     if (!verifyAppUserPassword(password, user)) {
-      throw new Error('كلمة المرور غير صحيحة');
+      return { success: false, error: 'كلمة المرور غير صحيحة' };
     }
 
     currentAppUser = publicAppUser(user);
@@ -7852,8 +7854,20 @@ ipcMain.handle('get-sales-summary', async () => {
 
   ipcMain.handle('get-app-users-admin', async () => {
     requireAdminAppUser();
-    const users = await getAppUserRows();
-    return users.map(publicAppUser);
+    const { users, startupUser } = await getStartupUserChoices();
+    return { users, startupUsername: startupUser?.username || '' };
+  });
+
+  ipcMain.handle('save-default-app-user', async (_event, username) => {
+    requireAdminAppUser();
+    const user = await getAppUserByUsername(username);
+    if (!user || !isStartupOperator(publicAppUser(user))) {
+      throw new Error('اختر حساب موظف نشطًا بدون كلمة مرور');
+    }
+
+    requireAdminAppUser();
+    writeAppSettingsFile({ ...readAppSettingsFile(), startupUsername: user.username });
+    return user.username;
   });
 
   ipcMain.handle('save-app-user-admin', async (_event, payload = {}) => {
@@ -9348,12 +9362,12 @@ ipcMain.handle('get-adjacent-saved-shift', async (_event, { date, shift_number, 
     const query = isNext
       ? `SELECT * FROM shifts
          WHERE is_saved = 1
-           AND (date > $1 OR (date = $1 AND shift_number > $2))
+           AND (date, shift_number) > ($1, $2)
          ORDER BY date ASC, shift_number ASC, id ASC
          LIMIT 1`
       : `SELECT * FROM shifts
          WHERE is_saved = 1
-           AND (date < $1 OR (date = $1 AND shift_number < $2))
+           AND (date, shift_number) < ($1, $2)
          ORDER BY date DESC, shift_number DESC, id DESC
          LIMIT 1`;
 

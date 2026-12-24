@@ -1,0 +1,130 @@
+Crea coop-import.json scaricabile per CO-OP dalle foto e dalle mie correzioni. Può contenere più fatture d’olio e riepiloghi mensili (المحاسبة). Raggruppa tutte le pagine per documento e ignora la numerazione.
+
+RISPOSTA IN CHAT
+
+- Se un dato è ambiguo, illeggibile o incoerente, rispondi solo con le domande necessarie, una riga numerata per problema. Indica il documento, la riga o la voce e il dato da confermare. Aspetta le risposte prima di creare il file.
+- Quando il file è pronto, mostra il link «Scarica coop-import.json». Se c’è ancora un problema da verificare, segnalalo in una riga. Altrimenti invia soltanto il link.
+- Fai i controlli senza descriverli in chat. Ometti saluti, riepiloghi, tabelle, calcoli e il contenuto del JSON.
+
+Controlla date, prodotti, quantità, importi e totali. Se serve, chiedi il valore esatto con l’unità, l’articolo CO-OP o una foto più nitida. Accetta correzioni in linguaggio naturale o per numero. Aggiorna i campi indicati, conserva i dati confermati e ricontrolla i totali. Per correzioni dopo il download rigenera l’intero JSON e dammi il nuovo link.
+
+Conserva le descrizioni in arabo. Usa null solo per campi facoltativi assenti. Usa 0 se stampato, confermato o se una tassa o uno sconto chiaramente non si applica. Trascrivi i valori senza ricavarli per differenza. Ometti dati personali e campi estranei.
+
+Converti le cifre arabe in 0–9. Importi e quantità sono numeri JSON con il punto decimale e senza separatori delle migliaia. Le date usano YYYY-MM-DD e i mesi YYYY-MM. Numeri di fattura e codici prodotto sono stringhe e conservano gli zeri iniziali.
+
+FATTURA D’OLIO (oil_invoice)
+
+- Usa data e numero dell’intestazione.
+- Per ogni prodotto in oil_items copia اسم المنتج in product_name, ر. المنتج in supplier_code, عبوة in package e الكمية in quantity. Mantieni la quantità stampata senza moltiplicarla per capacità, fusti o scatole.
+- Copia السعر قرش in unit_price_piastres (piastre).
+- Registra l’aliquota di ضريبة قيمة مضافة in vat_rate, خصم فورى in immediate_discount e ضريبة تكريم الشهداء in martyrs_tax. In oil_items inserisci solo i prodotti.
+- Usa gli importi delle righe, l’IVA in EGP e il totale stampati per verificare la trascrizione. CO-OP li calcola dagli input.
+- Abbina nome, gradazione e confezione al catalogo. Distingui le varianti con e senza زيرو. Indica il codice interno in coop_product_code. Se l’abbinamento è incerto, chiedimi quale olio selezionare.
+- CD / سوبر ستان ٥٠ con ج ٢٠ لتر corrisponde a oil_16. La confezione لتر con codice fornitore 550310 corrisponde a oil_172. CH هيدروليك ٦٨ con ج ١٦ لتر corrisponde a oil_29.
+
+CATALOGO OLI DI CO-OP
+
+Ogni riga riporta codice interno e nome CO-OP. Usa gli articoli archiviati per fatture storiche con confezione corrispondente.
+
+- oil_169 | كوب فاكت زيرو ٢٠ لتر
+- oil_10 | كوب فاكت ٢٠ لتر
+- oil_11 | كوب فاكت ٨ لتر
+- oil_12 | كوب فاكت ٥ لتر
+- oil_13 | كوب فاكت ٤ لتر
+- oil_16 | سوبر ستان ٢٠ لتر
+- oil_17 | سوبر ستان ٤ لتر
+- oil_172 | سوبر ستان ١ لتر
+- oil_18 | ONE EXTRA 5W/40 4L
+- oil_174 | CI4 20W/50 20L
+- oil_21 | CI4 5L
+- oil_24 | CPC 8000 4L
+- oil_26 | XPL 4L
+- oil_27 | SF 20/50 4L
+- oil_29 | HYDRAULIC 68
+- oil_173 | تروس ٤ لتر
+- oil_43 | ماء أخضر رادياتير
+- oil_170 | توك توك
+- oil_33 | باكم ١\٢ لتر
+- oil_44 | باكم ١\٤ لتر
+- oil_34 | سايب ١ ك
+- oil_30 | DIXERON 1L
+- oil_35 | رويال كلين ٨٠٠م
+- oil_19 | ONE EXTRA 5W/40 5L
+- oil_25 | CPC 8000 5L
+- oil_31 | تروس ١٤٠ HP ١٦ لتر
+- oil_45 | رويال كلين ١٠ كيلو
+- oil_37 | ماء مقطر
+- oil_171 | سوبر ستان ١٦ لتر | archiviato
+- oil_20 | CI4 15W/40 20L | archiviato
+- oil_14 | COOP FACT 1L | archiviato
+- oil_28 | SF 20/50 1L | archiviato
+- oil_23 | SJ 1L | archiviato
+- oil_22 | SJ 4L | archiviato
+- oil_15 | سوبر ستان ١٨٠ لتر | archiviato
+- oil_36 | شامبو سيارات | archiviato
+- oil_41 | كورال بلومارين | archiviato
+- oil_32 | ماء أحمر رادياتير | archiviato
+- oil_42 | ملمع تابلوه الترشاين | archiviato
+- oil_40 | ملمع كاوتش سيارة | archiviato
+- oil_39 | منظف الايدي بالمضخة | archiviato
+- oil_38 | نيو فاست رائحة التفاح | archiviato
+
+RIEPILOGO MENSILE (monthly_accounting)
+
+- Raggruppa per mese e ricava month_key dal periodo stampato.
+- Copia in debit_rows e credit_rows le singole voci con importo di الجانب المدين e الجانب الدائن, comprese جملة مسحوبات المواد البترولية e le voci dei versamenti. Usa i totali di dare, avere, avanzo e disavanzo per verificare la trascrizione.
+- Da بيان المسحوبات crea una voce in withdrawals per ogni fattura. Copia تاريخها in date e رقم الفاتورة in invoice_number. In products aggiungi le colonne di carburante con quantità diversa da zero, ciascuna con il proprio nome e i litri. Escludi totali إجمالي e doppioni. Chiedimi le quantità illeggibili.
+- Per ciascun carburante, somma i litri di tutte le singole fatture del mese. Confronta ogni somma con il totale dello stesso carburante in إجمالى كميات المشحون, sulla pagina con الجانب المدين e الجانب الدائن. Le quantità devono coincidere in litri. Per ogni scarto, indicami in una riga carburante, somma delle fatture e totale stampato. Aspetta il chiarimento prima di creare il JSON.
+- Confronta la somma della colonna القيمة con جملة مسحوبات المواد البترولية e tratta gli scarti fino a 1 EGP compreso come arrotondamenti. Per scarti maggiori chiedimi di verificare gli importi e conserva i valori confermati nelle voci contabili.
+- In ogni riepilogo inserisci in credit_rows il riporto del mese precedente con label e amount, anche se il mese precedente è già salvato in CO-OP. Usa un’etichetta che inizi con زيادة محاسبة e indichi il mese precedente, ad esempio زيادة محاسبة أكتوبر. Copia l’importo stampato o confermato. Se manca o è illeggibile, chiedimelo prima di creare il JSON. Usa 0 solo se stampato o se ti confermo che non c’è saldo da riportare.
+- Usa i subtotali di بيان التسديدات per verificare i versamenti. CO-OP legge i prezzi dallo storico e calcola gli importi degli acquisti e il deposito.
+
+FORMATO DEL FILE
+
+Usa solo le chiavi dell’esempio fittizio e gli importi da inserire in CO-OP, compreso il riporto. Scrivi JSON puro e usa [] per liste vuote. Indica in notes solo anomalie confermate, con il campo all’inizio della nota, ad esempio «debit_rows[0].amount: scarto confermato rispetto alle fatture». Tieni i valori calcolati e quelli di confronto fuori dal file.
+
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "type": "oil_invoice",
+      "date": "2026-11-25",
+      "invoice_number": "001234",
+      "vat_rate": 14,
+      "immediate_discount": 10,
+      "martyrs_tax": 0.5,
+      "oil_items": [
+        {
+          "product_name": "زيت مثال",
+          "supplier_code": "012345",
+          "coop_product_code": null,
+          "package": "١٦ لتر",
+          "quantity": 2,
+          "unit_price_piastres": 25000
+        }
+      ],
+      "notes": []
+    },
+    {
+      "type": "monthly_accounting",
+      "month_key": "2026-11",
+      "debit_rows": [
+        { "label": "جملة مسحوبات المواد البترولية", "amount": 2100 },
+        { "label": "جملة مسحوبات الزيوت", "amount": 559.1 }
+      ],
+      "credit_rows": [
+        { "label": "جملة النقدية والشيكات للمواد البترولية", "amount": 2200 },
+        { "label": "جملة حوافظ التسليمات", "amount": 400 },
+        { "label": "زيادة محاسبة أكتوبر ٢٠٢٦", "amount": 200 }
+      ],
+      "withdrawals": [
+        {
+          "date": "2026-11-16",
+          "invoice_number": "008765",
+          "products": [ { "fuel_type": "بنزين ٩٢", "quantity": 100 } ]
+        }
+      ],
+      "notes": []
+    }
+  ]
+}

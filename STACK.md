@@ -7,7 +7,7 @@ Applicazione desktop gestionale sviluppata con **Electron + Node.js**, con inter
 - **HTML5 + CSS3 + JavaScript vanilla** (nessun framework SPA come React/Vue).
 - UI in arabo con supporto **RTL** (`dir="rtl"` + `rtl-config.js`).
 - **Chart.js** per grafici e dashboard.
-- **jsPDF** + **FileSaver.js** per export e download report PDF.
+- I report PDF vengono generati da Electron con `webContents.printToPDF`.
 
 ## Desktop App Layer
 - **Electron** (processo principale in `main.js`, renderer in `renderer.js`).
@@ -33,5 +33,5 @@ Applicazione desktop gestionale sviluppata con **Electron + Node.js**, con inter
   - Linux (`AppImage`, `deb`)
 
 ## Dipendenze Chiave
-- Runtime: `better-sqlite3`, `pg`, `chart.js`, `jspdf`, `file-saver`, `electron-updater`, `electron-log`
+- Le principali dipendenze a runtime sono `better-sqlite3`, `pg`, `chart.js`, `electron-updater` ed `electron-log`.
 - Dev/Build: `electron`, `electron-builder`, `@electron/rebuild`, `@electron/remote`

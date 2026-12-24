@@ -6,10 +6,7 @@
 
   const state = {
     apiBase: '/api/mobile-data',
-    currentModule: 'fuel',
     currentView: 'overview',
-    landSeasonKey: String(new Date().getFullYear()),
-    landSeasons: [],
     shiftDays: [],
     shiftSelectedDate: '',
     shiftVisibleCount: 10,
@@ -18,12 +15,10 @@
   };
 
   const content = document.getElementById('content');
-  const appTitle = document.querySelector('.app-title');
   const lastSync = document.getElementById('lastSync');
   const shiftSummaryDialog = document.getElementById('shiftSummaryDialog');
   const shiftSummaryDialogBody = document.getElementById('shiftSummaryDialogBody');
   const closeShiftSummaryDialog = document.getElementById('closeShiftSummaryDialog');
-  const moduleButtons = document.querySelectorAll('[data-module]');
   const homeChartRef = { current: null };
 
   function disconnectShiftLoadHandler() {
@@ -43,13 +38,6 @@
 
   function setLastSync(value) {
     if (lastSync) lastSync.textContent = ui.formatDate(value);
-  }
-
-  function setAppTitleLines(lines) {
-    if (!appTitle) return;
-    appTitle.innerHTML = lines
-      .map((line) => `<span>${ui.escapeHtml(line)}</span>`)
-      .join('');
   }
 
   function buildUrl(base, params) {
@@ -80,16 +68,6 @@
     return payload.data;
   }
 
-  async function ensureLandSeasons() {
-    if (state.landSeasons.length) return;
-    try {
-      const data = await api('land-seasons');
-      state.landSeasons = Array.isArray(data.seasons) ? data.seasons : [];
-    } catch (_error) {
-      state.landSeasons = [];
-    }
-  }
-
   function wireMonthFilter(formId, render) {
     const form = document.getElementById(formId);
     if (!form) return;
@@ -97,17 +75,6 @@
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       render(form.get('fromMonth'), form.get('toMonth'));
-    });
-  }
-
-  function wireLandSeasonFilter(formId, reload) {
-    const form = document.getElementById(formId);
-    const select = form?.querySelector('select[name="season_key"]');
-    if (!select) return;
-    select.addEventListener('change', () => {
-      const selected = new FormData(form).get('season_key');
-      state.landSeasonKey = String(selected || state.landSeasonKey || new Date().getFullYear());
-      reload();
     });
   }
 
@@ -124,14 +91,6 @@
       } else if (buttonRect.right > navRect.right - padding) {
         navigation.scrollBy({ left: buttonRect.right - navRect.right + padding, behavior: 'smooth' });
       }
-    });
-  }
-
-  function scrollLandTablesToStart() {
-    requestAnimationFrame(() => {
-      content.querySelectorAll('.land-dashboard-contracts-table-wrap').forEach((tableWrap) => {
-        tableWrap.scrollLeft = tableWrap.scrollWidth;
-      });
     });
   }
 
@@ -385,49 +344,6 @@
     window.addEventListener('scroll', state.shiftLoadScrollHandler, { passive: true });
   }
 
-  async function loadLandDashboard() {
-    setLoading();
-    await ensureLandSeasons();
-    const data = await api('land-dashboard', { season_key: state.landSeasonKey });
-    content.innerHTML = ui.renderLandDashboard(data, {
-      formId: 'landDashboardSeasonForm',
-      landSeasons: state.landSeasons,
-      seasonKey: state.landSeasonKey
-    });
-    wireLandSeasonFilter('landDashboardSeasonForm', loadLandDashboard);
-    scrollLandTablesToStart();
-  }
-
-  async function loadLandPlots() {
-    setLoading();
-    await ensureLandSeasons();
-    const data = await api('land-plots', { season_key: state.landSeasonKey });
-    content.innerHTML = ui.renderLandPlots(data, {
-      formId: 'landPlotsSeasonForm',
-      landSeasons: state.landSeasons,
-      seasonKey: state.landSeasonKey
-    });
-    wireLandSeasonFilter('landPlotsSeasonForm', loadLandPlots);
-  }
-
-  async function loadLandTenants() {
-    setLoading();
-    const data = await api('land-tenants');
-    content.innerHTML = ui.renderLandTenants(data);
-  }
-
-  async function loadLandReports() {
-    setLoading();
-    await ensureLandSeasons();
-    const data = await api('land-reports', { kind: 'missing-payments', season_key: state.landSeasonKey });
-    content.innerHTML = ui.renderLandReports(data, {
-      formId: 'landReportsSeasonForm',
-      landSeasons: state.landSeasons,
-      seasonKey: state.landSeasonKey
-    });
-    wireLandSeasonFilter('landReportsSeasonForm', loadLandReports);
-  }
-
   function openShiftSummaryModal(dayIndex, kind) {
     const day = state.shiftDays[Number(dayIndex)];
     if (!day || !shiftSummaryDialogBody) return;
@@ -484,30 +400,10 @@
       if (view === 'expenses') await loadExpenses();
       if (view === 'annual-inventory') await loadAnnualInventory();
       if (view === 'shift-day-summaries') await loadShiftDaySummaries();
-      if (view === 'land-dashboard') await loadLandDashboard();
-      if (view === 'land-plots') await loadLandPlots();
-      if (view === 'land-tenants') await loadLandTenants();
-      if (view === 'land-reports') await loadLandReports();
     } catch (error) {
       setError(errorMessage(error));
     }
   }
-
-  function switchModule(moduleName) {
-    state.currentModule = moduleName === 'land' ? 'land' : 'fuel';
-    document.body.classList.toggle('mobile-module-land', state.currentModule === 'land');
-    setAppTitleLines(state.currentModule === 'land'
-      ? ['إدارة الأراضي الزراعية']
-      : ['محطة بنزين سمنود', 'الجمعية التعاونية للبترول']);
-    moduleButtons.forEach((button) => {
-      button.classList.toggle('active', button.dataset.module === state.currentModule);
-    });
-    loadView(state.currentModule === 'land' ? 'land-dashboard' : 'overview');
-  }
-
-  moduleButtons.forEach((button) => {
-    button.addEventListener('click', () => switchModule(button.dataset.module));
-  });
 
   document.querySelectorAll('.bottom-navigation button[data-view]').forEach((button) => {
     button.addEventListener('click', () => loadView(button.dataset.view));

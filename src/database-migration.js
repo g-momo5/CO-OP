@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { RETIRED_TABLES } = require('./migrations/1.0.18');
 
 class SchemaMigrator {
   constructor(pgPool, sqliteDb, userDataPath) {
@@ -61,7 +62,8 @@ class SchemaMigrator {
     `;
 
     const result = await this.pgPool.query(query);
-    return result.rows.map(row => row.table_name);
+    // Older clients may still create obsolete tables on the shared server.
+    return result.rows.map(row => row.table_name).filter(name => !RETIRED_TABLES.includes(name));
   }
 
   /**

@@ -167,8 +167,6 @@ body.readonly-web {
 .readonly-web .content,
 .readonly-web .section-stack,
 .readonly-web .grid,
-.readonly-web .land-dashboard-contracts-list,
-.readonly-web .land-mobile-list,
 .readonly-web .modal-section-stack {
   display: grid;
   gap: 1rem;
@@ -189,7 +187,6 @@ body.readonly-web {
 .readonly-web .metric,
 .readonly-web .filter-bar,
 .readonly-web .shift-total-box,
-.readonly-web .land-mobile-item,
 .readonly-web .loading,
 .readonly-web .error,
 .readonly-web .empty {
@@ -206,8 +203,7 @@ body.readonly-web {
 }
 
 .readonly-web .card h2,
-.readonly-web .card h3,
-.readonly-web .land-dashboard-plot-title {
+.readonly-web .card h3 {
   margin: 0;
   color: var(--coop-red);
   font-weight: 700;
@@ -242,15 +238,13 @@ body.readonly-web {
   text-align: center;
 }
 
-.readonly-web .metric span,
-.readonly-web .land-mobile-item span {
+.readonly-web .metric span {
   display: block;
   color: var(--coop-muted);
   font-size: 0.92rem;
 }
 
 .readonly-web .metric strong,
-.readonly-web .land-mobile-item strong,
 .readonly-web .shift-total-box strong {
   color: var(--coop-red);
   font-weight: 800;
@@ -274,10 +268,6 @@ body.readonly-web {
   gap: 0.35rem;
   color: var(--coop-ink);
   font-weight: 700;
-}
-
-.readonly-web .filter-bar.land-season-filter label {
-  max-width: 220px;
 }
 
 .readonly-web .filter-bar input,
@@ -878,76 +868,6 @@ body.readonly-web {
   white-space: nowrap;
 }
 
-.readonly-web .land-dashboard-metrics-grid {
-  gap: 0.55rem;
-}
-
-.readonly-web .land-dashboard-metrics-grid .metric {
-  min-height: 88px;
-  padding: 0.75rem;
-}
-
-.readonly-web .land-mobile-item {
-  display: grid;
-  gap: 0.35rem;
-  padding: 1rem;
-}
-
-.readonly-web .land-mobile-item strong {
-  font-size: 1.05rem;
-}
-
-.readonly-web .land-dashboard-contracts-table th:first-child,
-.readonly-web .land-dashboard-contracts-table td:first-child {
-  position: sticky;
-  right: 0;
-  left: auto;
-  z-index: 5;
-  width: 240px;
-  min-width: 240px;
-  max-width: 320px;
-  white-space: normal;
-}
-
-.readonly-web .land-dashboard-contracts-table th:first-child {
-  z-index: 6;
-  background: var(--coop-ink);
-  color: #ffffff;
-}
-
-.readonly-web .mobile-module-switch {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.readonly-web .mobile-module-switch .nav-btn {
-  width: 63px;
-  min-width: 63px;
-  height: 54px;
-  padding: 0;
-}
-
-.readonly-web .mobile-module-switch img {
-  width: 35px;
-  height: 35px;
-  object-fit: contain;
-}
-
-.readonly-web .mobile-nav-separator {
-  color: var(--coop-red);
-  font-weight: 800;
-}
-
-.readonly-web:not(.mobile-module-land) .land-tab {
-  display: none;
-}
-
-.readonly-web.mobile-module-land .bottom-navigation button[data-view]:not(.land-tab) {
-  display: none;
-}
-
 @media (max-width: 768px) {
   .readonly-web .header {
     min-height: 82px;
@@ -977,12 +897,6 @@ body.readonly-web {
     min-height: 54px;
     padding: 0.48rem 0.82rem;
     font-size: 1.38rem;
-  }
-
-  .readonly-web .mobile-module-switch .nav-btn {
-    width: 57px;
-    min-width: 57px;
-    height: 54px;
   }
 
   .readonly-web .grid.two {
@@ -1040,13 +954,6 @@ body.readonly-web {
     width: 218px;
     min-width: 218px;
     max-width: 260px;
-  }
-
-  .readonly-web .land-dashboard-contracts-table th:first-child,
-  .readonly-web .land-dashboard-contracts-table td:first-child {
-    width: 210px;
-    min-width: 210px;
-    max-width: 250px;
   }
 
   .readonly-web .base-table th,
@@ -1137,17 +1044,6 @@ body.readonly-web {
     min-height: 51px;
     padding: 0.38rem 0.75rem;
     font-size: 1.18rem;
-  }
-
-  .readonly-web .mobile-module-switch .nav-btn {
-    width: 54px;
-    min-width: 54px;
-    height: 51px;
-  }
-
-  .readonly-web .mobile-module-switch img {
-    width: 32px;
-    height: 32px;
   }
 
   .readonly-web .shift-day-totals {
